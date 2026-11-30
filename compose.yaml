@@ -1,0 +1,107 @@
+name: dgp
+
+x-application: &application
+  image: dgp:dev
+  build:
+    context: .
+    additional_contexts:
+      tunnelbana: ../tunnelbana
+  environment:
+    DGP_DB_HOST: db
+    DGP_DB_PASSWORD_FILE: /run/dgp/db-password
+    DGP_DB_CA_FILE: /run/dgp/ca.crt
+    DGP_BOOTSTRAP_TOKEN_FILE: /run/dgp/bootstrap-token
+    DGP_STATE_KEY_FILE: /run/dgp/state-key
+  volumes:
+    - secrets:/run/dgp:ro
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  init:
+    image: dgp-tools:dev
+    build:
+      context: .
+      target: tools
+    entrypoint: [sh, /init-dev.sh]
+    volumes:
+      - secrets:/run/dgp
+      - ./deploy/init-dev.sh:/init-dev.sh:ro
+
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: dgp
+      POSTGRES_USER: dgp
+      POSTGRES_PASSWORD_FILE: /run/dgp/db-password
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    command: [postgres, -c, ssl=on, -c, ssl_cert_file=/run/dgp/db.crt, -c, ssl_key_file=/run/dgp/db.key, -c, hba_file=/etc/postgresql/pg_hba.conf]
+    volumes:
+      - postgres:/var/lib/postgresql
+      - secrets:/run/dgp:ro
+      - ./deploy/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U dgp -d dgp]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    <<: *application
+    command: [migrate]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  app:
+    <<: *application
+    ports:
+      - "127.0.0.1:${DGP_PORT:-8443}:8443"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, --cacert, /run/dgp/ca.crt, https://localhost:8443/status]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  checks:
+    profiles: [test]
+    image: dgp-tools:dev
+    working_dir: /workspace/dgp
+    volumes:
+      - .:/workspace/dgp
+      - ../tunnelbana:/workspace/tunnelbana:ro
+      - cargo:/usr/local/cargo/registry
+      - target:/workspace/dgp/target
+    command: [sh, /workspace/dgp/scripts/checks.sh]
+
+  tests:
+    profiles: [test]
+    build:
+      context: .
+      dockerfile: tests/Dockerfile
+    environment:
+      DGP_TEST_URL: https://app:8443
+      NODE_EXTRA_CA_CERTS: /run/dgp/ca.crt
+    volumes:
+      - secrets:/run/dgp:ro
+    depends_on:
+      app:
+        condition: service_healthy
+
+volumes:
+  secrets:
+  postgres:
+  cargo:
+    name: dgp-cargo
+  target:
+    name: dgp-target

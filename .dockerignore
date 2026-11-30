@@ -1,0 +1,10 @@
+.git
+target
+.venv
+__pycache__
+.pytest_cache
+test-results
+.env
+*.pem
+*.key
+*.crt

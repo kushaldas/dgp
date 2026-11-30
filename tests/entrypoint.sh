@@ -1,0 +1,14 @@
+#!/bin/sh
+# Trust the generated development CA in Chromium's certificate database.
+# Node's request client trusts the same CA through NODE_EXTRA_CA_CERTS.
+set -eu
+mkdir -p /root/.pki/nssdb
+certutil -N --empty-password -d sql:/root/.pki/nssdb
+certutil -A -d sql:/root/.pki/nssdb -n dgp-dev -t 'C,,' -i /run/dgp/ca.crt
+if [ "${DGP_TEST_OUTAGE:-0}" = 1 ]; then
+    exec uv run --locked pytest tests/test_outage.py
+fi
+if [ "${DGP_TEST_RESTART:-0}" = 1 ]; then
+    exec uv run --locked pytest tests/test_restart.py
+fi
+exec uv run --locked pytest --ignore=tests/test_restart.py --ignore=tests/test_outage.py

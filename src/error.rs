@@ -1,0 +1,58 @@
+//! Stable API errors that do not disclose SQL, connection strings, or secrets.
+
+use sea_orm::{DbErr, SqlErr};
+use tunnelbana_runtime::actix_web::{HttpResponse, ResponseError, http::StatusCode};
+
+/// Failures understood by directory API clients.
+#[derive(Debug, thiserror::Error)]
+pub enum ApiError {
+    /// No valid operator credential was supplied.
+    #[error("authentication required")]
+    Unauthorized,
+    /// The request violates a documented field constraint.
+    #[error("{0}")]
+    Invalid(&'static str),
+    /// The entry is absent from the requested live or recycled collection.
+    #[error("entry not found")]
+    NotFound,
+    /// A unique name or optimistic revision conflicts with existing data.
+    #[error("name already exists or revision has changed")]
+    Conflict,
+    /// An internal failure; details are deliberately not returned to callers.
+    #[error("directory temporarily unavailable")]
+    Unavailable,
+}
+
+impl From<DbErr> for ApiError {
+    fn from(error: DbErr) -> Self {
+        match error.sql_err() {
+            Some(SqlErr::UniqueConstraintViolation(_)) => Self::Conflict,
+            _ => {
+                // Database diagnostics may contain personal data, so only log a class.
+                tracing::error!(event = "directory_database_failure");
+                Self::Unavailable
+            }
+        }
+    }
+}
+
+impl ResponseError for ApiError {
+    fn status_code(&self) -> StatusCode {
+        match self {
+            Self::Unauthorized => StatusCode::UNAUTHORIZED,
+            Self::Invalid(_) => StatusCode::BAD_REQUEST,
+            Self::NotFound => StatusCode::NOT_FOUND,
+            Self::Conflict => StatusCode::CONFLICT,
+            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        }
+    }
+
+    fn error_response(&self) -> HttpResponse {
+        let mut response = HttpResponse::build(self.status_code());
+        response.insert_header(("Cache-Control", "no-store"));
+        if matches!(self, Self::Unauthorized) {
+            response.insert_header(("WWW-Authenticate", "Bearer"));
+        }
+        response.json(serde_json::json!({"error": self.to_string()}))
+    }
+}

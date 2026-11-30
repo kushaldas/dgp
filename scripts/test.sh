@@ -1,0 +1,31 @@
+#!/bin/sh
+# A separate Compose project prevents tests from touching a developer's database.
+# No tests run on the host. Preserve cache volumes but always remove test data.
+set -eu
+cd "$(dirname "$0")/.."
+export COMPOSE_PROJECT_NAME=dgp-test
+export DGP_PORT=${DGP_TEST_PORT:-18443}
+cleanup() {
+    result=$?
+    trap - EXIT INT TERM
+    if [ "$result" -ne 0 ]; then docker compose logs --tail=80 app migrate db; fi
+    docker compose --profile test down --remove-orphans
+    docker volume rm dgp-test_postgres dgp-test_secrets >/dev/null 2>&1 || true
+    exit "$result"
+}
+trap cleanup EXIT INT TERM
+docker compose build init
+docker compose --profile test run --rm --no-deps checks
+docker compose build app tests
+docker compose up -d --wait app
+docker compose --profile test run --rm tests
+# A real process restart proves records and migrations survive application startup.
+docker compose restart app
+docker compose up -d --wait app
+docker compose --profile test run --rm -e DGP_TEST_RESTART=1 tests
+# Check failure responses against a real outage, then verify pool recovery.
+docker compose stop db
+docker compose --profile test run --rm --no-deps -e DGP_TEST_OUTAGE=1 tests
+docker compose start db
+docker compose up -d --wait app
+docker compose --profile test run --rm -e DGP_TEST_RESTART=1 tests

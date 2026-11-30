@@ -1,0 +1,184 @@
+//! Input validation and time-dependent account lifecycle rules.
+
+use crate::error::ApiError;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+/// Full editable person representation; absent optional fields are cleared on PUT.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersonInput {
+    /// Case-insensitive login name, normalized to lowercase ASCII.
+    pub name: String,
+    /// Human-readable name, never used as an identity key.
+    pub display_name: String,
+    /// Restricted personal data, visible only on the protected API.
+    pub legal_name: Option<String>,
+    /// Ordered mail addresses: primary first, then aliases.
+    #[serde(default)]
+    pub mail: Vec<String>,
+    /// Inclusive start of the authentication window.
+    pub valid_from: Option<DateTime<Utc>>,
+    /// Exclusive end of the authentication window; expiry takes precedence.
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+impl PersonInput {
+    /// Normalize names and reject malformed, excessive, or reserved input.
+    pub fn validate(mut self) -> Result<Self, ApiError> {
+        self.name.make_ascii_lowercase();
+        if !(1..=64).contains(&self.name.len())
+            || !self.name.starts_with(|c: char| c.is_ascii_lowercase())
+            || !self
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.-".contains(&b))
+        {
+            return Err(ApiError::Invalid(
+                "name must start with a letter and contain 1-64 ASCII letters, digits, dots, underscores or hyphens",
+            ));
+        }
+        if ["admin", "idm_admin", "anonymous", "root", "token"].contains(&self.name.as_str())
+            || self.name.starts_with("idm_")
+        {
+            return Err(ApiError::Invalid("name is reserved"));
+        }
+        validate_text(&self.display_name)?;
+        if let Some(name) = &self.legal_name {
+            validate_text(name)?;
+        }
+        if self.mail.len() > 16 {
+            return Err(ApiError::Invalid("at most 16 mail addresses are allowed"));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for mail in &self.mail {
+            // Intentionally accept a bounded ASCII addr-spec subset. Do not silently
+            // rewrite local parts: their case handling belongs to the mail system.
+            let Some((local, domain)) = mail.split_once('@') else {
+                return Err(ApiError::Invalid("mail must be an ASCII email address"));
+            };
+            let local_ok = !local.is_empty()
+                && local.len() <= 64
+                && !local.starts_with('.')
+                && !local.ends_with('.')
+                && !local.contains("..")
+                && local
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".!#$%&'*+-/=?^_`{|}~".contains(&b));
+            let domain_ok = !domain.is_empty()
+                && domain.len() <= 253
+                && domain.split('.').all(|label| {
+                    !label.is_empty()
+                        && label.len() <= 63
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                        && label
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                });
+            if mail.len() > 254
+                || !local_ok
+                || !domain_ok
+                || !seen.insert(mail.to_ascii_lowercase())
+            {
+                return Err(ApiError::Invalid(
+                    "mail addresses must be valid, distinct ASCII addresses",
+                ));
+            }
+        }
+        Ok(self)
+    }
+}
+
+/// Validate displayable names without stripping user-significant whitespace.
+fn validate_text(value: &str) -> Result<(), ApiError> {
+    if value.trim().is_empty() || value.chars().count() > 256 || value.chars().any(char::is_control)
+    {
+        return Err(ApiError::Invalid(
+            "display and legal names must contain 1-256 printable characters",
+        ));
+    }
+    Ok(())
+}
+
+/// Current lifecycle state; authentication must consult this on every path.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountStatus {
+    /// The validity window includes the current instant.
+    Active,
+    /// The start date is in the future.
+    Pending,
+    /// The end date has been reached.
+    Expired,
+    /// The entry is in the recycle bin.
+    Recycled,
+}
+
+/// Apply deletion and expiry before start-date checks, with explicit boundaries.
+pub fn account_status(
+    valid_from: Option<DateTime<Utc>>,
+    expires_at: Option<DateTime<Utc>>,
+    deleted_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> AccountStatus {
+    if deleted_at.is_some() {
+        AccountStatus::Recycled
+    } else if expires_at.is_some_and(|end| now >= end) {
+        AccountStatus::Expired
+    } else if valid_from.is_some_and(|start| now < start) {
+        AccountStatus::Pending
+    } else {
+        AccountStatus::Active
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+
+    /// Expiry wins even for inverted windows and the exact boundary is expired.
+    #[test]
+    fn validity_boundaries() {
+        let now = Utc::now();
+        assert_eq!(
+            account_status(Some(now), None, None, now),
+            AccountStatus::Active
+        );
+        assert_eq!(
+            account_status(Some(now + Duration::seconds(1)), None, None, now),
+            AccountStatus::Pending
+        );
+        assert_eq!(
+            account_status(Some(now + Duration::seconds(1)), Some(now), None, now),
+            AccountStatus::Expired
+        );
+        assert_eq!(
+            account_status(None, None, Some(now), now),
+            AccountStatus::Recycled
+        );
+    }
+
+    /// Reject reserved and ambiguous names before database writes.
+    #[test]
+    fn input_validation() {
+        for name in [
+            "root",
+            "IDM_admin",
+            "anonymous",
+            "a/b",
+            "1user",
+            " user",
+            "",
+            "u\n",
+        ] {
+            let input: PersonInput =
+                serde_json::from_value(serde_json::json!({"name": name, "display_name": "Test"}))
+                    .unwrap();
+            assert!(input.validate().is_err(), "{name:?}");
+        }
+        let input: PersonInput = serde_json::from_value(serde_json::json!({"name": "Demo_User", "display_name": "Demo", "mail": ["demo@example.com"]})).unwrap();
+        assert_eq!(input.validate().unwrap().name, "demo_user");
+    }
+}

@@ -1,0 +1,9 @@
+target/
+.venv/
+__pycache__/
+.pytest_cache/
+test-results/
+.env
+*.pem
+*.key
+/dgp-local-ca.crt
