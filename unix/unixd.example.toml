@@ -2,6 +2,11 @@ uri = "https://identity.example.com"
 ca_path = "/etc/dgp/ca.pem"
 socket_path = "/run/dgp/unixd.sock"
 cache_path = "/var/lib/dgp-unixd"
+# First creation selects a backend; an existing cache never changes backend.
+hsm_type = "tpm_if_possible" # "tpm" requires hardware; "soft" opts out
+# hsm_pin_path = "/etc/dgp/tpm-pin" # private file; optional, 1..64 bytes
+# tpm_tcti_name = "device:/dev/tpmrm0"
+# tpm_helper_path = "/usr/local/libexec/dgp-tpm"
 cache_timeout = 300
 # Cached authorizations can outlive a remote revocation until this deadline.
 offline_timeout = 86400

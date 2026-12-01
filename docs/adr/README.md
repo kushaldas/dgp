@@ -26,3 +26,4 @@
 | [0022](0022-password-feedback.md) | Shared password enforcement and private live guidance | Accepted |
 | [0023](0023-structured-policy-cli.md) | Structured policy, domain and schema CLI commands | Accepted |
 | [0024](0024-unix-names-and-local-groups.md) | Unix name presentation and explicit local-group membership | Accepted |
+| [0025](0025-tpm-cache-keys.md) | Immutable software or TPM-bound Unix cache keys | Accepted |

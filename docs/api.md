@@ -955,3 +955,14 @@ memberships for login policy) while `groups` contains presented supplementary
 memberships, including mapped groups marked `local:true`. Local-group lookup
 responses preserve local names/GIDs/members and merge permitted remote member
 names. See `docs/unix.md` for configuration, precedence and cache semantics.
+
+
+### Unix cache backend status
+
+The local Unix socket `status` result includes `cache_backend: "soft" | "tpm"`
+in addition to `local` and `provider`. This is metadata only; no key, PIN or sealed
+blob is exposed over the socket or HTTP. Cache initialization reads `hsm_type`,
+`hsm_pin_path`, `tpm_tcti_name` and `tpm_helper_path` from administrator configuration.
+An existing backend is immutable until an explicit cache reset. TPM failure and
+missing/corrupt key files fail startup before serving cached identities. HTTP Unix
+lookup, authorization and offline-age contracts are unchanged.

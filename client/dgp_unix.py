@@ -25,6 +25,7 @@ import tomllib
 from urllib.parse import quote, urlsplit
 
 from dgp_client import ApiError, Client
+from dgp_unix_key import cache_key
 
 MAX_MESSAGE = 512 * 1024
 
@@ -72,27 +73,15 @@ def request_socket(path, payload):
 class Cache:
     """AES-GCM encrypted cache bound to the exact directory origin and record key."""
 
-    def __init__(self, directory, origin):
+    def __init__(self, directory, origin, config=None):
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
         self.root = Path(directory)
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         info = self.root.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
             raise ApiError('The cache directory must be owned by this daemon and mode 0700.')
-        key_path = self.root / 'key'
-        try:
-            fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        except FileExistsError:
-            pass
-        else:
-            with os.fdopen(fd, 'wb') as stream:
-                stream.write(os.urandom(32))
-                stream.flush()
-                os.fsync(stream.fileno())
-        info = key_path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
-            raise ApiError('The cache encryption key must be private and locally owned.')
-        self.cipher = AESGCM(key_path.read_bytes())
+        key, self.backend = cache_key(self.root, config or {})
+        self.cipher = AESGCM(key)
         self.origin = origin
         self.lock = threading.RLock()
         self.db = sqlite3.connect(self.root / 'cache.sqlite', check_same_thread=False)
@@ -137,7 +126,7 @@ class Provider:
         token_path = self.provider.get('service_account_token_path')
         token = Path(token_path).read_text().strip() if token_path else None
         self.client = Client(config['uri'], config.get('ca_path'), token, timeout=config.get('request_timeout', 5))
-        self.cache = Cache(config.get('cache_path', '/var/lib/dgp-unixd'), self.client.uri)
+        self.cache = Cache(config.get('cache_path', '/var/lib/dgp-unixd'), self.client.uri, config)
         self.cache_timeout = min(max(int(config.get('cache_timeout', 300)), 0), 86400)
         self.offline_timeout = min(max(int(config.get('offline_timeout', 86400)), 0), 604800)
         self.auth_lock = threading.Lock()
@@ -401,7 +390,7 @@ class Provider:
                 online = self.client.request('GET', '/status') is True
             except ApiError:
                 online = False
-            return {'local': 'online', 'provider': 'online' if online else 'offline'}
+            return {'local': 'online', 'provider': 'online' if online else 'offline', 'cache_backend': self.cache.backend}
         if command == 'enumerate':
             return self.enumerate(request['kind'], int(request['index']))
         if command == 'lookup':
@@ -475,6 +464,7 @@ def main():
         value = request_socket(path, {'command': 'status'})
         print('Local system: ' + value['local'])
         print('Directory provider: ' + value['provider'])
+        print('Cache protection: ' + value.get('cache_backend', 'unknown'))
         return 0 if value['provider'] == 'online' else 1
     Path(path).parent.mkdir(mode=0o755, parents=True, exist_ok=True)
     if Path(path).exists():

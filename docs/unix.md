@@ -2,7 +2,9 @@
 
 Install `client/` with its `unix` extra into a root-managed environment. It provides
 `dgp-unixd` and `dgp-authorized-keys`. Build `unix/Makefile` with the distribution's
-C compiler, json-c and PAM development packages. Install `libnss_dgp.so.2` in the
+C compiler, json-c, PAM and TPM2-TSS development packages (`libtss2-dev` and
+`pkg-config` on Debian). Install the compiled `dgp-tpm` helper in
+`/usr/local/libexec/dgp-tpm`, owned by root and executable without setuid. Install `libnss_dgp.so.2` in the
 system library directory and `pam_dgp.so` in its PAM security directory. The
 container test image compiles both with warnings treated as errors.
 
@@ -56,7 +58,7 @@ over verified HTTPS and has no cache. Use PAM account authorization to apply hos
 login policy in either mode. A service token with `idm_unix_authentication_read`
 can replace anonymous reads when that account has been expired.
 
-The software cache encrypts every record with AES-256-GCM using a private local
+The cache encrypts every record with AES-256-GCM using a private local
 key, binds records to the exact origin and record identity, and stores only scrypt
 verifiers for offline passwords. The cache directory must be mode 0700 and the
 key mode 0600. NSS/SSH reads use a public local socket; password and account checks
@@ -67,8 +69,7 @@ expiry and allowed-group rules are still evaluated on every offline login.
 
 The default cache refresh is five minutes and offline ceiling one day (configurable
 up to seven days). Remote revocation cannot reach a disconnected host; use a short
-ceiling or zero when offline login is unsuitable. TPM binding,
-bind-mount home aliases and non-Linux adapters remain explicit
+ceiling or zero when offline login is unsuitable. Bind-mount home aliases and non-Linux adapters remain explicit
 follow-up work. Current integration tests use real glibc `getent`, `id` and
 `pamtester` inside the Debian/Python 3.15 test container.
 
@@ -105,3 +106,46 @@ Use an explicit mapping to grant a local group. The configured local-account
 override remains an administrator-controlled exception. Grafted OS groups are
 kept separate from directory memberships used for `pam_allowed_login_groups`;
 a map alone does not grant permission to log in.
+
+
+## TPM cache protection
+
+`hsm_type` accepts `tpm`, `soft`, or `tpm_if_possible` (default). For a new cache,
+the default uses the local `/dev/tpmrm0` TPM2 resource manager when available,
+otherwise a software key. Explicit `tpm` always requires a working TPM helper
+and device. Set `tpm_tcti_name` only to an administrator-trusted interface; an
+explicit transport failure never falls back to software. Production deployments
+should use the kernel resource manager, which also reclaims transient objects
+if the helper is interrupted. The normal empty owner-hierarchy authorization is
+required; DGP never changes hierarchy authorization, TPM state or persistent
+handles. `dgp-unixd status` reports the selected cache protection.
+
+The TPM seals the random AES cache key under a reproducible storage primary with
+fixed-TPM and fixed-parent attributes. Only the sealed blob is saved in
+`sealed-key`; no plaintext key file is created. Salted, encrypted HMAC sessions
+protect the key and authorization on the TPM transport. The helper has a 30-second
+deadline, disables core dumps, clears its secret buffers, and flushes only its own
+objects and sessions. Optional `hsm_pin_path` is a private, daemon-owned regular
+file containing 1..64 bytes (a final newline is removed); its SHA-256 digest is the
+TPM authorization. The PIN never appears in arguments or diagnostics. TPM
+dictionary-attack policy applies to wrong PINs and is managed by the host owner.
+PIN changes do not rewrap an existing cache: retain the original PIN or reset it.
+
+A sealed cache requires its original TPM and PIN, including after daemon or TPM
+restart. Missing hardware, copied/tampered blobs and wrong PINs fail startup;
+they never create a replacement key or downgrade to software. TPM clearing or
+replacement makes that cache unrecoverable. This is hardware binding, not a
+measured-boot/PCR policy, and does not protect a running compromised root process.
+
+Existing software caches remain software under the default mode. Explicitly
+switching either backend is rejected. To switch, stop the daemon, remove its
+cache directory explicitly, configure the desired backend, then restart and
+perform an online login to repopulate offline credentials. Never remove just the
+key: a database without its key fails startup. Key creation is serialized with
+a private lock and published atomically so concurrent starts cannot overwrite
+one another. Directory and key permissions remain 0700 and 0600 respectively.
+
+Container tests use two independent software TPMs and cover cross-device rejection,
+PIN/corruption failures, TPM restart, real offline login, preservation of another
+application's TPM objects, and concurrent software-cache initialization. No host
+TPM device is exposed to the tests.
