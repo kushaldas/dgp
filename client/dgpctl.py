@@ -150,6 +150,27 @@ def parser():
         commands.add_parser('list')
         for action in ['get', 'delete']:
             commands.add_parser(action).add_argument('entry')
+        edit = commands.add_parser('update'); edit.add_argument('entry'); edit.add_argument('--revision', type=int)
+        edit.add_argument('--new-name')
+        if entity == 'group': edit.add_argument('--description')
+        else: edit.add_argument('--displayname', '--display-name', dest='display_name')
+        mail = edit.add_mutually_exclusive_group()
+        mail.add_argument('--mail', action='append'); mail.add_argument('--clear-mail', action='store_true')
+        if entity == 'person':
+            legal = edit.add_mutually_exclusive_group()
+            legal.add_argument('--legalname', '--legal-name', dest='legal_name')
+            legal.add_argument('--clear-legalname', action='store_true')
+        if entity != 'group':
+            validity = commands.add_parser('validity').add_subparsers(dest='operation', required=True)
+            validity.add_parser('show').add_argument('entry')
+            for operation in ['begin-from', 'expire-at']:
+                command = validity.add_parser(operation); command.add_argument('entry'); command.add_argument('value')
+                command.add_argument('--revision', type=int)
+        if entity != 'person':
+            manager = commands.add_parser('manager').add_subparsers(dest='operation', required=True)
+            manager.add_parser('show').add_argument('entry')
+            command = manager.add_parser('set'); command.add_argument('entry'); command.add_argument('manager')
+            command.add_argument('--revision', type=int)
         search = commands.add_parser('search'); search.add_argument('prefix')
         create = commands.add_parser('create'); create.add_argument('entry'); create.add_argument('display_name')
         if entity == 'service-account': create.add_argument('manager')
@@ -206,7 +227,7 @@ def parser():
                     op.add_argument('label'); op.add_argument('--expires-at'); op.add_argument('--readwrite', action='store_true'); op.add_argument('--compact', action='store_true')
                 if action == 'token-destroy': op.add_argument('token')
     raw = sub.add_parser('raw', help='Advanced direct JSON API request; mutations require normal server authorization')
-    raw.add_argument('method', choices=['GET', 'POST', 'PUT', 'DELETE']); raw.add_argument('path'); raw.add_argument('--data-file', help='JSON file, or - for stdin')
+    raw.add_argument('method', choices=['GET', 'POST', 'PUT', 'PATCH', 'DELETE']); raw.add_argument('path'); raw.add_argument('--data-file', help='JSON file, or - for stdin')
     graph = sub.add_parser('graph'); graph.add_argument('format', choices=['mermaid', 'graphviz'])
     schema = sub.add_parser('system').add_subparsers(dest='action', required=True)
     schema.add_parser('download-schema')
@@ -621,6 +642,44 @@ def main(argv=None):
         emit(client.request('GET', '/api/v1/entries/' + value['uuid'] + '/posix'), args.output); return
     item = resolve(client, collection, args.entry)
     target = base + '/' + item['uuid']
+    if args.action in ('update', 'validity', 'manager'):
+        revision = getattr(args, 'revision', None)
+        revision = item['revision'] if revision is None else revision
+        if args.action == 'manager':
+            if args.operation == 'show': result = {key:item[key] for key in ('uuid','name','revision','entry_managed_by')}
+            else:
+                owner = None if args.manager == 'clear' else resolve_any(client, args.manager)['uuid']
+                if owner is None and args.command == 'service-account': raise ApiError('A service account requires a manager.')
+                result = client.request('PUT', target + '/manager?revision=' + str(revision), {'entry_managed_by':owner})
+        elif args.action == 'validity' and args.operation == 'show':
+            result = {key:item[key] for key in ('uuid','name','revision','valid_from','expires_at')}
+        else:
+            if args.action == 'validity':
+                field = 'valid_from' if args.operation == 'begin-from' else 'expires_at'
+                value = args.value
+                clear = ('any', 'clear') if field == 'valid_from' else ('clear', 'epoch')
+                if value in clear: value = None
+                else:
+                    date = dt.datetime.now(dt.timezone.utc) if value == 'now' else dt.datetime.fromisoformat(value.replace('Z','+00:00'))
+                    if date.tzinfo is None or date.utcoffset() is None: raise ApiError('Validity times require an explicit time zone.')
+                    value = date.astimezone(dt.timezone.utc).isoformat()
+                body = {field:value}
+            else:
+                body = {}
+                for argument, field in [('new_name','name'),('display_name','display_name'),('legal_name','legal_name'),('description','description'),('mail','mail')]:
+                    value = getattr(args, argument, None)
+                    if value is not None: body[field] = value
+                if args.clear_mail: body['mail'] = []
+                if getattr(args, 'clear_legalname', False): body['legal_name'] = None
+                if not body: raise ApiError('Specify at least one metadata field to update.')
+            result = client.request('PATCH', target + '?revision=' + str(revision), body)
+        if args.action == 'update' and args.command == 'person' and 'name' in body and token and token == cached.get('token'):
+            if client.request('GET', '/api/v1/auth/session')['person'] == item['uuid']:
+                cache['sessions'].pop(name, None)
+                cache['sessions'][result['name']] = cached
+                if cache.get('default') == name: cache['default'] = result['name']
+                save_cache(path, cache)
+        emit(result, args.output); return
     if args.action == 'account-policy':
         if args.operation == 'show': result = {key:item[key] for key in ('uuid','name','revision','policy')}
         else:

@@ -178,6 +178,7 @@ fn configure_routes(routes: &mut web::ServiceConfig) {
                 .route("/persons", web::post().to(create))
                 .route("/persons/{id}", web::get().to(get))
                 .route("/persons/{id}", web::put().to(update))
+                .route("/persons/{id}", web::patch().to(patch))
                 .route("/persons/{id}", web::delete().to(delete))
                 .route("/recycle-bin", web::get().to(list_recycled))
                 .route("/recycle-bin/{id}", web::get().to(get_recycled))
@@ -356,6 +357,35 @@ async fn update(
         .await?,
         &actor.access(&state.db).await?,
     )))
+}
+
+/// Change supplied fields without making clients round-trip hidden personal data.
+async fn patch(
+    actor: Operator,
+    state: web::Data<AppState>,
+    id: web::Path<Uuid>,
+    revision: web::Query<Revision>,
+    input: web::Json<serde_json::Value>,
+) -> Result<web::Json<serde_json::Value>, ApiError> {
+    let current = service::get(&state.db, *id, false).await?;
+    // Bind the read too: a caller's future revision must not match an intervening
+    // write while we carry old, omitted attributes into the existing update path.
+    if current.revision != revision.revision {
+        return Err(ApiError::Conflict);
+    }
+    let merged = crate::domain::overlay_metadata(
+        serde_json::json!({
+            "name":current.name, "display_name":current.display_name,
+            "legal_name":current.legal_name, "mail":current.mail,
+            "valid_from":current.valid_from, "expires_at":current.expires_at,
+        }),
+        input.into_inner(),
+    )?;
+    let input =
+        serde_json::from_value(merged).map_err(|_| ApiError::Invalid("invalid person metadata"))?;
+    // The existing writer rechecks current authority, source ownership and this
+    // exact revision in its transaction before applying any field or audit event.
+    update(actor, state, id, revision, web::Json(input)).await
 }
 
 /// Recycle a live entry; the response carries the new revision.

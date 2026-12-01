@@ -250,6 +250,7 @@ pub fn configure(routes: &mut web::ServiceConfig) {
         .route("/groups", web::get().to(list))
         .route("/groups/{id}", web::get().to(get))
         .route("/groups/{id}", web::put().to(update))
+        .route("/groups/{id}", web::patch().to(patch))
         .route("/groups/{id}", web::delete().to(delete))
         .route("/groups/{id}/members", web::get().to(members))
         .route("/groups/{id}/members", web::put().to(set_members))
@@ -370,6 +371,33 @@ async fn update(
     audit(&tx, &model, "group.update", &access.actor()).await?;
     tx.commit().await?;
     Ok(web::Json(visible(model, &access)))
+}
+
+/// Preserve omitted mail, delegation and policy during an ordinary metadata edit.
+async fn patch(
+    actor: Operator,
+    state: web::Data<AppState>,
+    id: web::Path<Uuid>,
+    rev: web::Query<Revision>,
+    input: web::Json<Json>,
+) -> Result<web::Json<Json>, ApiError> {
+    let current = entity::Entity::find_by_id(*id)
+        .filter(entity::Column::DeletedAt.is_null())
+        .one(&state.db)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if current.revision != rev.revision {
+        return Err(ApiError::Conflict);
+    }
+    let merged = crate::domain::overlay_metadata(
+        serde_json::json!({
+            "name":current.name, "description":current.description, "mail":current.mail,
+        }),
+        input.into_inner(),
+    )?;
+    let input =
+        serde_json::from_value(merged).map_err(|_| ApiError::Invalid("invalid group metadata"))?;
+    update(actor, state, id, rev, web::Json(input)).await
 }
 
 /// Delete a custom group from the effective graph without deleting its identity.

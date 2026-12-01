@@ -133,6 +133,31 @@ pub fn account_status(
     }
 }
 
+/// Overlay only explicitly supplied editable fields, preserving omitted private data.
+///
+/// Callers construct the allowlist from internal metadata and bind both this read
+/// and the final mutation to the same optimistic revision. This is a flat partial
+/// object, not JSON Patch or a recursive merge of arbitrary directory attributes.
+pub fn overlay_metadata(
+    mut current: serde_json::Value,
+    patch: serde_json::Value,
+) -> Result<serde_json::Value, ApiError> {
+    let changes = patch
+        .as_object()
+        .filter(|values| !values.is_empty())
+        .ok_or(ApiError::Invalid(
+            "provide a nonempty object of editable fields",
+        ))?;
+    let fields = current.as_object_mut().ok_or(ApiError::Unavailable)?;
+    if changes.keys().any(|key| !fields.contains_key(key)) {
+        return Err(ApiError::Invalid("unknown or protected metadata field"));
+    }
+    for (key, value) in changes {
+        fields.insert(key.clone(), value.clone());
+    }
+    Ok(current)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

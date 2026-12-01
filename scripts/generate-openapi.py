@@ -33,6 +33,9 @@ for collection,body in [('persons','PersonInput'),('groups','GroupInput'),('serv
  route('/'+collection,'post','Create '+collection,body,status='201')
  route('/'+collection+'/{id}','get','Get live entry')
  route('/'+collection+'/{id}','put','Replace editable attributes',{'persons':'PersonInput','groups':'GroupDetails','service-accounts':'ServiceDetails'}[collection],revision=True)
+ partial_schema = {'persons':'PersonInput','groups':'GroupDetails','service-accounts':'ServiceDetails'}[collection]
+ partial = obj(schemas[partial_schema]['properties']); partial['minProperties'] = 1
+ route('/'+collection+'/{id}','patch','Change supplied metadata; preserve omitted fields',partial,revision=True)
  route('/'+collection+'/{id}','delete','Delete entry',revision=True,status='204' if collection=='service-accounts' else '200')
 for base in ['/recycle-bin','/groups/{id}/members']:
  route(base,'get','List directory records',page=True)

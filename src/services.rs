@@ -76,6 +76,7 @@ pub fn configure(routes: &mut web::ServiceConfig) {
         .route("/service-accounts", web::get().to(list))
         .route("/service-accounts/{id}", web::get().to(get))
         .route("/service-accounts/{id}", web::put().to(update))
+        .route("/service-accounts/{id}", web::patch().to(patch))
         .route("/service-accounts/{id}", web::delete().to(delete))
         .route("/service-accounts/{id}/manager", web::put().to(manager))
         .route(
@@ -317,6 +318,30 @@ async fn update(
     audit(&tx, *id, &access, "service.update", result.revision).await?;
     tx.commit().await?;
     Ok(HttpResponse::Ok().json(visible(result, &access)))
+}
+
+/// Preserve omitted metadata while retaining the existing owner and write checks.
+async fn patch(
+    actor: Operator,
+    state: web::Data<AppState>,
+    id: web::Path<Uuid>,
+    revision: web::Query<Revision>,
+    input: web::Json<Value>,
+) -> Result<HttpResponse, ApiError> {
+    let current = account(&state.db, *id).await?;
+    if current.revision != revision.revision {
+        return Err(ApiError::Conflict);
+    }
+    let merged = crate::domain::overlay_metadata(
+        json!({
+            "name":current.name, "display_name":current.display_name, "mail":current.mail,
+            "valid_from":current.valid_from, "expires_at":current.expires_at,
+        }),
+        input.into_inner(),
+    )?;
+    let input = serde_json::from_value(merged)
+        .map_err(|_| ApiError::Invalid("invalid service metadata"))?;
+    update(actor, state, id, revision, web::Json(input)).await
 }
 
 /// Soft-deleting an identity immediately invalidates all of its outstanding tokens.

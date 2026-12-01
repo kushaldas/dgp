@@ -1013,3 +1013,48 @@ batches remain if a later request fails, and the error reports the acknowledged
 count. Repeating the upload is safe. Local preprocessing does not check server
 permissions; ordinary uploads use the same live domain role and write window as
 other administrative commands. These tools never disable mandatory password checks.
+
+### Partial entry metadata and structured setters
+
+`PATCH /api/v1/persons/{id}?revision=N`, `/groups/{id}?revision=N`, and
+`/service-accounts/{id}?revision=N` accept a nonempty JSON object containing only
+ordinary editable metadata. Omitted fields are preserved, including fields hidden
+from the caller's read projection. This is a flat partial object: arrays replace
+the entire array, and `null` clears only nullable fields. Use `[]` to clear mail.
+Unknown keys, UUIDs, revision fields, policies and ownership changes are rejected.
+Ownership and policies retain their separate endpoints.
+
+The revision must match both the internal read used to preserve omitted metadata
+and the final transaction. A stale or future version returns 409. PATCH delegates
+to the same writer as PUT, preserving current role/write-window checks, protected
+high-privilege accounts, self-service field policy, source ownership, history and
+audit records. Responses retain normal personal-data filtering. PUT still replaces
+its complete editable representation and keeps its existing omission semantics.
+
+The CLI uses PATCH for these structured commands:
+
+```sh
+dgpctl person update demo --displayname 'Demo User' --legalname 'Legal Name'
+dgpctl person update demo --mail primary@example.com --mail alias@example.com
+dgpctl person update demo --clear-mail --clear-legalname
+dgpctl person update demo --new-name renamed_demo
+dgpctl group update team --description 'Directory operations'
+dgpctl service-account update worker --displayname 'Background worker'
+dgpctl person validity show demo
+dgpctl person validity begin-from demo '2030-01-01T10:00:00+01:00'
+dgpctl person validity expire-at demo now
+dgpctl person validity expire-at demo clear
+dgpctl group manager show team
+dgpctl group manager set team manager_name
+dgpctl group manager set team clear
+dgpctl service-account manager set worker manager_name
+```
+
+Validity also supports service accounts. Start dates accept `any`/`clear`; expiry
+accepts `clear`/`epoch`; both accept `now` or an ISO timestamp with an explicit time
+zone, normalized to UTC. The existing expiry-over-start precedence is unchanged.
+Service accounts always require an owner; only group managers may be cleared.
+Setters use the revision they just read, or an explicit `--revision` supplied by
+automation, and never retry conflicts silently. A CLI rename of the currently
+cached person rekeys that local session selector so subsequent reauthentication
+uses the new name. Raw API mode also accepts PATCH.
