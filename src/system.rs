@@ -15,6 +15,7 @@ pub fn configure(routes: &mut web::ServiceConfig) {
         .route("/system/domain", web::put().to(set_domain))
         .route("/system/denied-names", web::get().to(denied_names))
         .route("/system/denied-names", web::put().to(set_denied_names))
+        .route("/system/denied-names", web::patch().to(change_denied_names))
         .route("/system/anonymous", web::get().to(anonymous))
         .route("/system/anonymous", web::put().to(set_anonymous))
         .route(
@@ -216,19 +217,7 @@ async fn set_denied_names(
     state: web::Data<AppState>,
     input: web::Json<Names>,
 ) -> Result<HttpResponse, ApiError> {
-    if input.names.len() > 4096
-        || input.names.iter().any(|name| {
-            name.is_empty()
-                || name.len() > 64
-                || !name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-        })
-    {
-        return Err(ApiError::Invalid(
-            "denied names must be bounded ASCII identifiers",
-        ));
-    }
+    validate_names(&input.names)?;
     let tx = state.db.begin().await?;
     groups::lock_graph(&tx).await?;
     let access = actor.access(&tx).await?;
@@ -523,4 +512,87 @@ async fn list_breaches(
     }
     let next_after = if more { items.last().cloned() } else { None };
     Ok(HttpResponse::Ok().json(json!({"items":items,"next_after":next_after})))
+}
+
+/// Apply explicit set deltas atomically so concurrent CLI edits cannot lose names.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NameDelta {
+    #[serde(default)]
+    append: Vec<String>,
+    #[serde(default)]
+    remove: Vec<String>,
+}
+
+/// One bounded identifier contract for replacements and atomic set changes.
+fn validate_names(names: &[String]) -> Result<(), ApiError> {
+    if names.len() > 4096
+        || names.iter().any(|name| {
+            name.is_empty()
+                || name.len() > 64
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        })
+    {
+        return Err(ApiError::Invalid(
+            "denied names must be bounded ASCII identifiers",
+        ));
+    }
+    Ok(())
+}
+
+/// Serialize only the requested additions/removals with all other directory writes.
+async fn change_denied_names(
+    actor: Operator,
+    state: web::Data<AppState>,
+    input: web::Json<NameDelta>,
+) -> Result<HttpResponse, ApiError> {
+    validate_names(&input.append)?;
+    validate_names(&input.remove)?;
+    let append: std::collections::BTreeSet<_> = input
+        .append
+        .iter()
+        .map(|name| name.to_ascii_lowercase())
+        .collect();
+    let remove: std::collections::BTreeSet<_> = input
+        .remove
+        .iter()
+        .map(|name| name.to_ascii_lowercase())
+        .collect();
+    if !append.is_disjoint(&remove) {
+        return Err(ApiError::Invalid(
+            "a name cannot be both appended and removed",
+        ));
+    }
+    let tx = state.db.begin().await?;
+    groups::lock_graph(&tx).await?;
+    let access = actor.access(&tx).await?;
+    access.write("domain_admins")?;
+    for name in remove {
+        sql::exec(
+            &tx,
+            "DELETE FROM denied_name WHERE name=$1",
+            vec![name.into()],
+        )
+        .await?;
+    }
+    for name in append {
+        sql::exec(
+            &tx,
+            "INSERT INTO denied_name(name) VALUES($1) ON CONFLICT DO NOTHING",
+            vec![name.into()],
+        )
+        .await?;
+    }
+    let count: i64 = sql::one(&tx, "SELECT count(*) AS count FROM denied_name", vec![])
+        .await?
+        .ok_or(ApiError::Unavailable)?
+        .try_get("", "count")?;
+    if count > 4096 {
+        return Err(ApiError::Invalid("at most 4096 names may be denied"));
+    }
+    audit(&tx, &access.actor(), "domain.denied_names").await?;
+    tx.commit().await?;
+    Ok(HttpResponse::NoContent().finish())
 }

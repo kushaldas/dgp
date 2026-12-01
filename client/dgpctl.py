@@ -134,7 +134,7 @@ def parser():
     root.add_argument('-D', '--name', default=os.environ.get('DGP_NAME'))
     root.add_argument('-I', '--instance', default=os.environ.get('DGP_INSTANCE'))
     root.add_argument('-o', '--output', choices=['text', 'json'], default=os.environ.get('DGP_OUTPUT', 'text'))
-    root.add_argument('--debug', action='store_true', help='Print request metadata, with secrets omitted')
+    root.add_argument('--debug', action='store_true', default=os.environ.get('DGP_DEBUG', '').lower() in ('1','true','yes'), help='Print request metadata, with secrets omitted')
     sub = root.add_subparsers(dest='command', required=True)
     for name in ['login', 'reauth', 'logout']:
         sub.add_parser(name)
@@ -147,6 +147,7 @@ def parser():
     classes.add_parser('get').add_argument('entry')
     attributes = catalog.add_parser('attribute').add_subparsers(dest='operation', required=True)
     attributes.add_parser('search').add_argument('prefix')
+    attributes.add_parser('list').set_defaults(prefix='')
     self_commands = sub.add_parser('self').add_subparsers(dest='action', required=True)
     self_commands.add_parser('whoami')
     identify=self_commands.add_parser('identify-user').add_subparsers(dest='operation',required=True)
@@ -186,9 +187,10 @@ def parser():
             command = manager.add_parser('set'); command.add_argument('entry'); command.add_argument('manager')
             command.add_argument('--revision', type=int)
         search = commands.add_parser('search'); search.add_argument('prefix')
-        create = commands.add_parser('create'); create.add_argument('entry'); create.add_argument('display_name')
+        create = commands.add_parser('create'); create.add_argument('entry'); create.add_argument('display_name', **({'nargs':'?', 'default':''} if entity == 'group' else {}))
         if entity == 'service-account': create.add_argument('manager')
         if entity == 'group':
+            mail_setter = commands.add_parser('set-mail'); mail_setter.add_argument('entry'); mail_setter.add_argument('addresses', nargs='*')
             policy = commands.add_parser('account-policy').add_subparsers(dest='operation', required=True)
             for operation in ['show', 'enable', 'disable']:
                 policy.add_parser(operation).add_argument('entry')
@@ -223,9 +225,16 @@ def parser():
                 posix.add_parser(operation).add_argument('entry')
             imported = posix.add_parser('import-password'); imported.add_argument('entry'); imported.add_argument('hash_file', help='Encoded hash file, or - for stdin; never a command-line hash')
         if entity == 'person':
+            sessions = commands.add_parser('session').add_subparsers(dest='operation', required=True)
+            sessions.add_parser('status').add_argument('entry')
+            destroy = sessions.add_parser('destroy'); destroy.add_argument('entry'); destroy.add_argument('session_id')
             credentials = commands.add_parser('credential').add_subparsers(dest='operation',required=True)
-            for operation in ['status','update']:
-                credentials.add_parser(operation).add_argument('entry')
+            for operation in ['status','update','softlock-reset']:
+                credentials.add_parser(operation).add_argument('entry', **({'nargs':'?'} if operation == 'update' else {}))
+            for operation in ['create-reset-token', 'send-reset-token']:
+                command = credentials.add_parser(operation); command.add_argument('entry'); command.add_argument('--ttl', type=int, default=3600)
+                if operation == 'send-reset-token': command.add_argument('--mail')
+            credentials.add_parser('use-reset-token', help='Enter the token privately')
             imported = credentials.add_parser('import-password'); imported.add_argument('entry'); imported.add_argument('hash_file', help='Encoded hash file, or - for stdin')
             radius = commands.add_parser('radius').add_subparsers(dest='operation', required=True)
             for operation in ['generate-secret','show-secret','delete-secret']:
@@ -237,6 +246,12 @@ def parser():
             for operation in ['generate', 'status', 'delete']:
                 command = credentials.add_parser(operation); command.add_argument('entry')
                 if operation == 'generate': command.add_argument('--expires-at')
+            tokens = commands.add_parser('api-token').add_subparsers(dest='operation', required=True)
+            for operation in ['status', 'generate', 'destroy']:
+                command = tokens.add_parser(operation); command.add_argument('entry')
+                if operation == 'generate':
+                    command.add_argument('label'); command.add_argument('--expires-at'); command.add_argument('--readwrite', action='store_true'); command.add_argument('--compact', action='store_true')
+                if operation == 'destroy': command.add_argument('token')
             for action in ['token-list', 'token-generate', 'token-destroy']:
                 op = commands.add_parser(action); op.add_argument('entry')
                 if action == 'token-generate':
@@ -244,15 +259,21 @@ def parser():
                 if action == 'token-destroy': op.add_argument('token')
     raw = sub.add_parser('raw', help='Advanced direct JSON API request; mutations require normal server authorization')
     raw.add_argument('method', choices=['GET', 'POST', 'PUT', 'PATCH', 'DELETE']); raw.add_argument('path'); raw.add_argument('--data-file', help='JSON file, or - for stdin')
-    graph = sub.add_parser('graph'); graph.add_argument('format', choices=['mermaid', 'graphviz'])
+    graph = sub.add_parser('graph'); graph.add_argument('format', choices=['mermaid', 'graphviz']); graph.add_argument('classes', nargs='*', help='Optional group, person and service-account classes')
     schema = sub.add_parser('system').add_subparsers(dest='action', required=True)
+    features = schema.add_parser('feature').add_subparsers(dest='operation', required=True)
+    features.add_parser('list')
+    for operation in ['enable', 'disable']:
+        features.add_parser(operation).add_argument('feature', choices=['hmac_name_feature', 'account_signup_feature', 'account_recovery_feature'])
     schema.add_parser('download-schema')
     schema.add_parser('api').add_subparsers(dest='operation', required=True).add_parser('download-schema')
     domain = schema.add_parser('domain').add_subparsers(dest='operation', required=True)
     for operation in ['show','remove-image']: domain.add_parser(operation)
     for operation in ['set-displayname','set-image']: domain.add_parser(operation).add_argument('value')
-    for operation in ['set-allow-easter-eggs','set-hmac-name-feature']:
+    for operation in ['set-allow-easter-eggs','set-hmac-name-feature','set-allow-account-recovery']:
         domain.add_parser(operation).add_argument('value', choices=['true','false'])
+    for operation in ['set-ldap-basedn','set-ldap-allow-unix-password-bind','set-ldap-queryable-attrs']:
+        domain.add_parser(operation).add_argument('value')
     badlist = schema.add_parser('badlist').add_subparsers(dest='operation', required=True)
     show = badlist.add_parser('show'); show.add_argument('--after'); show.add_argument('--limit', type=int, default=100)
     for operation in ['prepare', 'upload']:
@@ -261,7 +282,8 @@ def parser():
         if operation == 'prepare': command.add_argument('output_file', help='Create a new private digest file; never overwrite')
         else: command.add_argument('--dry-run', action='store_true', help='Validate locally without server access or mutation')
     denied = schema.add_parser('denied-names').add_subparsers(dest='operation', required=True)
-    denied.add_parser('list')
+    denied.add_parser('list', aliases=['show'])
+    for operation in ['append','remove']: denied.add_parser(operation).add_argument('names', nargs='+')
     denied.add_parser('set', help='Explicitly replace the entire configurable list').add_argument('names', nargs='*')
     attestation = schema.add_parser('attestation').add_subparsers(dest='operation', required=True)
     attestation.add_parser('list')
@@ -305,7 +327,7 @@ def parser():
     oauth.add_parser('list')
     for operation in ['create', 'create-public']:
         command = oauth.add_parser(operation); command.add_argument('client'); command.add_argument('display_name'); command.add_argument('landing_url')
-    for operation in ['get', 'delete', 'show-basic-secret', 'reset-basic-secret', 'device-flow-enable', 'device-flow-disable', 'enable-pkce', 'warning-insecure-client-disable-pkce', 'enable-consent-prompt', 'disable-consent-prompt', 'enable-localhost-redirects', 'prefer-short-username', 'prefer-spn-username', 'warning-enable-legacy-crypto', 'disable-legacy-crypto', 'remove-image', 'get-service-binding', 'remove-service-binding']:
+    for operation in ['get', 'delete', 'show-basic-secret', 'reset-basic-secret', 'device-flow-enable', 'device-flow-disable', 'enable-pkce', 'warning-insecure-client-disable-pkce', 'enable-consent-prompt', 'disable-consent-prompt', 'enable-localhost-redirects', 'disable-localhost-redirects', 'prefer-short-username', 'prefer-spn-username', 'warning-enable-legacy-crypto', 'disable-legacy-crypto', 'remove-image', 'get-service-binding', 'remove-service-binding']:
         oauth.add_parser(operation).add_argument('client')
     for operation in ['set-displayname', 'set-landing-url', 'add-redirect-url', 'delete-redirect-url', 'revoke-cryptographic-key', 'set-image', 'set-service-binding']:
         command = oauth.add_parser(operation); command.add_argument('client'); command.add_argument('value')
@@ -321,6 +343,25 @@ def parser():
             command.add_argument('group')
             if operation == 'update-claim-map': command.add_argument('values', nargs='+')
     return root
+
+
+def feature_command(client, args):
+    """Change one explicit feature through its original revision-checked writer."""
+    domain_path, mail_path = '/api/v1/system/domain', '/api/v1/system/mail'
+    if args.operation == 'list':
+        domain = client.request('GET', domain_path)
+        mail = client.request('GET', mail_path)
+        return [{'name':'hmac_name_feature','enabled':domain['hmac_name_feature']},
+                {'name':'account_signup_feature','enabled':mail['allow_signup']},
+                {'name':'account_recovery_feature','enabled':mail['allow_account_recovery']}]
+    if args.feature == 'hmac_name_feature':
+        current = client.request('GET', domain_path)
+        body = {key:current[key] for key in ('display_name','allow_easter_eggs','hmac_name_feature','revision')}
+        body['hmac_name_feature'] = args.operation == 'enable'
+        return client.request('PUT', domain_path, body)
+    current = client.request('GET', mail_path)
+    current['allow_signup' if args.feature == 'account_signup_feature' else 'allow_account_recovery'] = args.operation == 'enable'
+    return client.request('PUT', mail_path, current)
 
 
 def sync_command(client, args):
@@ -372,7 +413,7 @@ def oauth_command(client, args):
     current = client.request('GET', endpoint)
     if operation == 'delete': return client.request('DELETE', endpoint + '?revision=' + str(current['revision']))
     config = current['config']
-    switches = {'device-flow-enable': ('device_flow', True), 'device-flow-disable': ('device_flow', False), 'enable-pkce': ('pkce_required', True), 'warning-insecure-client-disable-pkce': ('pkce_required', False), 'enable-consent-prompt': ('consent_required', True), 'disable-consent-prompt': ('consent_required', False), 'enable-localhost-redirects': ('localhost_redirects', True), 'prefer-short-username': ('short_username', True), 'prefer-spn-username': ('short_username', False), 'warning-enable-legacy-crypto': ('legacy_crypto', True), 'disable-legacy-crypto': ('legacy_crypto', False)}
+    switches = {'device-flow-enable': ('device_flow', True), 'device-flow-disable': ('device_flow', False), 'enable-pkce': ('pkce_required', True), 'warning-insecure-client-disable-pkce': ('pkce_required', False), 'enable-consent-prompt': ('consent_required', True), 'disable-consent-prompt': ('consent_required', False), 'enable-localhost-redirects': ('localhost_redirects', True), 'disable-localhost-redirects': ('localhost_redirects', False), 'prefer-short-username': ('short_username', True), 'prefer-spn-username': ('short_username', False), 'warning-enable-legacy-crypto': ('legacy_crypto', True), 'disable-legacy-crypto': ('legacy_crypto', False)}
     if operation in switches:
         key, value = switches[operation]; config[key] = value
     elif operation in ('set-displayname', 'set-landing-url'):
@@ -501,6 +542,19 @@ def main(argv=None):
         else:
             command_options.append(argument); index += 1
     args = parser().parse_args(global_options + command_options)
+    if args.command == 'system' and args.action == 'domain':
+        ldap_aliases = {'set-ldap-basedn':'set-basedn', 'set-ldap-allow-unix-password-bind':'set-allow-password-bind', 'set-ldap-queryable-attrs':'set-queryable-attrs'}
+        if args.operation in ldap_aliases:
+            args.action, args.operation = 'ldap', ldap_aliases[args.operation]
+        elif args.operation == 'set-allow-account-recovery':
+            args.action, args.operation, args.feature = 'feature', 'enable' if args.value == 'true' else 'disable', 'account_recovery_feature'
+    if args.command == 'service-account' and args.action == 'api-token':
+        args.action = {'status':'token-list', 'generate':'token-generate', 'destroy':'token-destroy'}[args.operation]
+    if args.command == 'person' and args.action == 'credential' and args.operation in ('create-reset-token','send-reset-token'):
+        args.action = args.operation
+    if args.command == 'person' and args.action == 'credential' and args.operation == 'use-reset-token':
+        args.command, args.action = 'self', 'use-reset-token'
+
     if args.command == 'system' and args.action == 'badlist' and (args.operation == 'prepare' or getattr(args, 'dry_run', False)):
         spool, counts = dgp_badlist.prepare(args.input_file, args.pre_hashed)
         with spool:
@@ -573,7 +627,8 @@ def main(argv=None):
             result = [{'class':name,'attribute':attribute,'schema':value} for name,definition in sorted(definitions.items()) for attribute,value in sorted(definition.get('properties',{}).items()) if attribute.casefold().startswith(args.prefix.casefold())]
         emit(result,args.output);return
     if args.command == 'system':
-        if args.action in ('download-schema','api'): result = client.request('GET','/openapi.json')
+        if args.action == 'feature': result = feature_command(client, args)
+        elif args.action in ('download-schema','api'): result = client.request('GET','/openapi.json')
         elif args.action == 'badlist':
             if args.operation == 'show':
                 query = '?limit=' + str(args.limit)
@@ -583,7 +638,9 @@ def main(argv=None):
                 spool, counts = dgp_badlist.prepare(args.input_file, args.pre_hashed)
                 with spool: result = {**counts, **dgp_badlist.upload(client, spool)}
         elif args.action == 'denied-names':
-            result = client.request('GET','/api/v1/system/denied-names') if args.operation == 'list' else client.request('PUT','/api/v1/system/denied-names',{'names':args.names})
+            if args.operation in ('list','show'): result = client.request('GET','/api/v1/system/denied-names')
+            elif args.operation in ('append','remove'): result = client.request('PATCH','/api/v1/system/denied-names',{args.operation:args.names})
+            else: result = client.request('PUT','/api/v1/system/denied-names',{'names':args.names})
         elif args.action == 'domain':
             base = '/api/v1/system/domain'
             if args.operation == 'show': result = client.request('GET',base)
@@ -655,14 +712,26 @@ def main(argv=None):
             raise ApiError('Raw paths must begin with /api/v1/.')
         emit(client.request(args.method, args.path, data), args.output); return
     if args.command == 'graph':
-        groups = list(client.collection('/api/v1/groups'))
+        selected = set(args.classes or ['group','person','service-account'])
+        if selected - {'group','person','service-account'}: raise ApiError('Graph classes must be group, person or service-account.')
+        entries, groups = [], []
+        for kind, collection in [('group','groups'),('person','persons'),('service-account','service-accounts')]:
+            if kind in selected:
+                values = list(client.collection('/api/v1/' + collection))
+                entries.extend(values)
+                if kind == 'group': groups = values
+        included = {entry['uuid'] for entry in entries}
         lines = ['graph TD' if args.format == 'mermaid' else 'digraph directory {']
+        for entry in entries:
+            node = 'n' + entry['uuid'].replace('-', '')
+            lines.append(f'  {node}["{entry["name"]}"]' if args.format == 'mermaid' else f'  {node} [label="{entry["name"]}"];')
         for group in groups:
+            if group['uuid'] not in included: continue
             node = 'n' + group['uuid'].replace('-', '')
-            lines.append(f'  {node}["{group["name"]}"]' if args.format == 'mermaid' else f'  {node} [label="{group["name"]}"];')
             for member in client.collection(f'/api/v1/groups/{group["uuid"]}/members'):
+                if member['uuid'] not in included: continue
                 child = 'n' + member['uuid'].replace('-', '')
-                lines.append(f'  {node} --> {child}["{member["name"]}"]' if args.format == 'mermaid' else f'  {node} -> {child};')
+                lines.append(f'  {node} --> {child}' if args.format == 'mermaid' else f'  {node} -> {child};')
         if args.format == 'graphviz': lines.append('}')
         print('\n'.join(lines)); return
     collection = {'person': 'persons', 'group': 'groups', 'service-account': 'service-accounts'}[args.command]
@@ -683,8 +752,21 @@ def main(argv=None):
         kind = 'groups' if args.command == 'group' else 'accounts'
         value = client.request('GET', '/api/v1/unix/' + kind + '/' + quote(args.entry, safe=''))
         emit(client.request('GET', '/api/v1/entries/' + value['uuid'] + '/posix'), args.output); return
+    if args.command == 'person' and args.action == 'credential' and args.operation == 'update' and args.entry is None:
+        current_session = client.request('GET', '/api/v1/auth/session')
+        if not current_session.get('person') or not current_session.get('credential'):
+            raise ApiError('Select a person explicitly or sign in with a person credential.')
+        args.entry = current_session['person']
     item = resolve(client, collection, args.entry)
     target = base + '/' + item['uuid']
+    if args.action == 'session':
+        endpoint = target + '/sessions'
+        result = client.request('GET', endpoint) if args.operation == 'status' else client.request('DELETE', endpoint + '/' + str(UUID(args.session_id)))
+        emit(result, args.output); return
+    if args.action == 'set-mail':
+        emit(client.request('PATCH', target + '?revision=' + str(item['revision']), {'mail':args.addresses}), args.output); return
+    if args.action == 'credential' and args.operation == 'softlock-reset':
+        emit(client.request('POST', target + '/softlock-reset'), args.output); return
     if args.action in ('update', 'validity', 'manager'):
         revision = getattr(args, 'revision', None)
         revision = item['revision'] if revision is None else revision

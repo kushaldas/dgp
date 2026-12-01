@@ -48,3 +48,5 @@ Decisions
 * :download:`0035: Session-bound OAuth device authorization <../adr/0035-session-bound-oauth-device-authorization.md>`
 
 * :download:`0036: Standalone OIDC registration tester <../adr/0036-standalone-oidc-registration-tester.md>`
+
+* :download:`0037: Structured CLI operations and atomic name deltas <../adr/0037-structured-cli-and-atomic-name-deltas.md>`

@@ -132,3 +132,7 @@ passkeys. Resetting the field permits inherited ordinary-passkey behavior.
 Password/TOTP may remain usable if it meets the independent minimum. Attested
 credentials always need current approved trust, even without an explicit profile
 restriction. See :doc:`credentials` for profile import and withdrawal.
+
+Denied-name append/remove operations are atomic set changes under the normal
+domain-administrator write authority. They do not modify intrinsic reserved names
+or grant permission over existing accounts. See :doc:`../user/cli`.

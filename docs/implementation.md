@@ -29,14 +29,14 @@ solely because its foundation exists.
 | 20 Monitoring | Public DB readiness, configurable diagnostics, separate JSON HTTPS/LDAPS denial audit, metadata-only request/database spans, W3C correlation and OTLP gRPC/verified HTTPS export with collector-outage tests implemented |
 | 21 Email | Encrypted transactional queue, dedicated sender leases, metadata administration, retry/retention, verified SMTP/STARTTLS worker, reset delivery, public recovery and verified signup implemented and tested against a real container SMTP sink |
 | 22 Branding | Simple white portal, domain display name, validated static image, local CSS overrides and seasonal preference implemented; per-application images implemented |
-| 23 CLI/API | Python 3.15 client/CLI, instance/session stores, structured account/group/service operations, raw mode, graph output, OpenAPI and local Swagger UI implemented; OIDC administration, group policy setters/resets, domain branding and schema inspection commands implemented; private breach-list preparation, dry-run, batch uploads and digest inspection implemented; partial metadata, validity and manager setters preserve hidden fields and original revisions; explicit anonymous CLI reads without cached credential inheritance implemented; standalone HTTPS OAuth tester implemented; remaining integration commands pending |
+| 23 CLI/API | Python 3.15 client/CLI, instance/session stores, structured account/group/service operations, raw mode, graph output, OpenAPI and local Swagger UI implemented; OIDC administration, group policy setters/resets, domain branding and schema inspection commands implemented; private breach-list preparation, dry-run, batch uploads and digest inspection implemented; partial metadata, validity and manager setters preserve hidden fields and original revisions; explicit anonymous CLI reads without cached credential inheritance implemented; standalone HTTPS OAuth tester implemented; structured remote-session, soft-lock, feature, graph and integration commands implemented |
 | 24 Hardening | Deferred by request; retain the foundation's TLS, secret handling, bounded requests and container defaults |
 | 25 Planning | Deferred by request; local Compose environment remains available for development/tests |
 
 ## Next implementation slices
 
 1. Inbound OIDC federation, custom access/schema operations,
-   remaining Unix host adapters and integration CLI commands.
+   remaining Unix host adapters.
 
 Features 14, 17, 18, 24 and 25 will be handled separately at the user's request.
 Their descriptions remain as reference specifications, not active implementation

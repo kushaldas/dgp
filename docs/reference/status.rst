@@ -77,7 +77,7 @@ Implemented feature areas
      - Branding does not change authority.
    * - 23 Tooling
      - Python 3.15 CLI, sessions, structured setters, raw API, schema inspection, graphs and OpenAPI/Swagger.
-     - HTTPS OAuth tester available; remaining integration commands pending.
+     - HTTPS OAuth tester and structured integration commands available.
 
 Explicitly deferred chapters
 ----------------------------

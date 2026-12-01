@@ -1277,3 +1277,15 @@ endpoint. It prints an initial JSON line with `authorization_url` and
 issued tokens. See `docs/integrations/oidc.rst` for the TOML configuration,
 callback contract and validation limits. The application image exposes it as
 `oidc-test` without requiring server secrets or database access.
+
+## Atomic denied-name changes
+
+`PATCH /api/v1/system/denied-names` accepts `{ "append": ["support"],
+"remove": ["temporary"] }`. Both arrays default to empty, use the same bounded
+ASCII identifier contract as PUT, and are case-insensitive. A name cannot occur
+in both sets. Under the directory mutation lock, the server rechecks elevated
+`domain_admins`, removes/appends only the requested names and enforces a final
+maximum of 4096 names. Invalid input or overflow rolls back the entire delta.
+Success returns 204. Concurrent disjoint deltas preserve each other's work.
+Intrinsic reserved names remain independent of this configurable set. GET and
+explicit full-replacement PUT keep their existing contracts.

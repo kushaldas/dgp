@@ -144,3 +144,68 @@ sign-in and validates the resulting identity. It is packaged with the server
 image; ``docker run ... dgp:dev oidc-test --config FILE`` needs no database or
 server state key. See :doc:`../integrations/oidc` for TLS, registration and
 configuration requirements and the JSON output contract.
+
+Session and integration operations
+----------------------------------
+
+Inspect and revoke server sessions separately from the local CLI cache::
+
+   dgpctl person session status demo_user
+   dgpctl person session destroy demo_user SESSION_UUID
+   dgpctl person credential softlock-reset demo_user
+
+Session destruction and soft-lock reset require current write authority for the
+account. Revocation affects the next use of that bearer. Credential management
+also accepts ``person credential create-reset-token``, ``send-reset-token`` and
+``use-reset-token``. The latter prompts privately; never put the invitation in
+shell arguments. ``person credential update`` without an account selects the
+current authenticated person.
+
+The nested service-token spelling uses the same ownership and issuance limits as
+the existing ``token-*`` commands::
+
+   dgpctl service-account api-token status mail-sender
+   dgpctl service-account api-token generate mail-sender 'mail worker' --readwrite
+   dgpctl service-account api-token destroy mail-sender TOKEN_UUID
+
+A token is printed once by generation. Ordinary service tokens remain read-only
+unless ``--readwrite`` is supplied, and bootstrap cannot mint them.
+
+Use ``schema attribute list`` to inspect all published attributes. The optional
+classes in ``graph mermaid group person`` or ``graph graphviz group`` restrict
+both emitted nodes and edges. Accepted classes are ``group``, ``person`` and
+``service-account``; omitting classes includes all visible entries. A group can
+be created without a description, and ``group set-mail GROUP ADDRESS...`` replaces
+its mail array (no addresses clears it) using the observed entry revision.
+
+Feature and denied-name changes
+-------------------------------
+
+Domain administrators can inspect and change supported feature toggles::
+
+   dgpctl system feature list
+   dgpctl system feature enable account_signup_feature
+   dgpctl system feature disable account_recovery_feature
+   dgpctl system feature enable hmac_name_feature
+
+Each change preserves unrelated domain/mail settings and uses the observed
+revision. Signup and recovery still require outgoing mail to be enabled first.
+``system domain set-allow-account-recovery true|false`` is an equivalent spelling.
+Feature flags do not replace experimental-UI group membership.
+
+Use explicit set deltas for concurrent denied-name administration::
+
+   dgpctl system denied-names show
+   dgpctl system denied-names append support temporary
+   dgpctl system denied-names remove temporary
+
+Append/remove are atomic and idempotent, fold ASCII case and preserve unrelated
+names. The final set may contain at most 4096 names. ``set`` remains an explicit
+whole-list replacement; ``show`` and ``list`` are equivalent. Intrinsic reserved
+names cannot be made usable by removing them from the configurable list.
+
+The domain spellings ``set-ldap-basedn``, ``set-ldap-allow-unix-password-bind`` and
+``set-ldap-queryable-attrs`` use the same revision-checked writer as ``system ldap``.
+For public OAuth clients, ``disable-localhost-redirects`` restores HTTPS-only
+registration after any HTTP loopback redirects have been removed.
+``DGP_DEBUG=true`` enables the same credential-omitting diagnostics as ``--debug``.
