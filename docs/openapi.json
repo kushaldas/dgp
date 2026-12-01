@@ -2970,6 +2970,53 @@
       }
     },
     "/api/v1/system/breached-passwords": {
+      "get": {
+        "summary": "Inspect a page of exposed-password digests",
+        "operationId": "get__api_v1_system_breached_passwords",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 256,
+              "default": 100
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{64}$"
+            }
+          }
+        ]
+      },
       "post": {
         "summary": "Import exposed-password digests",
         "operationId": "post__api_v1_system_breached_passwords",

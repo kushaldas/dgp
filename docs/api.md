@@ -978,3 +978,38 @@ permission from unixd itself. No socket request may choose an owner ID or path.
 The public unixd `status` result now also includes `tasks: "online" | "offline"`.
 NSS home paths reflect the configured alias/mount layout; HTTP Unix identities
 remain canonical and the server's default UUID home suggestion is unchanged.
+
+### Breach-list administration
+
+`GET /api/v1/system/breached-passwords` requires current `domain_admins` membership.
+It returns `{"items":["sha256 hex"],"next_after":"last digest or null"}` ordered by
+lowercase SHA-256 digest. `limit` defaults to 100 and is bounded to 1..256; `after`
+is a 64-digit hexadecimal exclusive cursor. New imports can appear between pages;
+this is bounded keyset pagination, not a frozen export. No plaintext is stored or
+returned. POST retains its append-only, idempotent 128-digest limit and requires
+current write privilege; there is no delete or disable operation.
+
+The CLI supports:
+
+```sh
+dgpctl system badlist prepare words.txt digests.txt
+dgpctl system badlist upload digests.txt --pre-hashed --dry-run
+dgpctl system badlist upload digests.txt --pre-hashed
+dgpctl system badlist show --limit 100
+```
+
+Prepare and dry-run work offline without configuration, credentials or session-file
+creation. Input is UTF-8, one password per line (maximum 128 characters), or one
+SHA-256 hexadecimal digest with `--pre-hashed`; `-` reads stdin. Only line endings
+are removed, preserving password spaces and Unicode bytes. Blank lines are ignored.
+Input is bounded to one million lines and 128 MiB. Validation of the complete file
+precedes any server write, using a private temporary digest spool. Diagnostics never
+include a rejected line. Prepared output is a new mode-0600 file; an existing file
+or symlink is never replaced.
+
+Uploads send only digests, in batches of 128. Counts report submitted/acknowledged
+records, including duplicates, rather than newly inserted rows. Successful earlier
+batches remain if a later request fails, and the error reports the acknowledged
+count. Repeating the upload is safe. Local preprocessing does not check server
+permissions; ordinary uploads use the same live domain role and write window as
+other administrative commands. These tools never disable mandatory password checks.

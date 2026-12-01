@@ -15,6 +15,7 @@ from urllib.parse import quote
 from uuid import UUID
 
 from dgp_client import ApiError, Client
+import dgp_badlist
 
 
 def configuration(arguments):
@@ -215,6 +216,13 @@ def parser():
     for operation in ['set-displayname','set-image']: domain.add_parser(operation).add_argument('value')
     for operation in ['set-allow-easter-eggs','set-hmac-name-feature']:
         domain.add_parser(operation).add_argument('value', choices=['true','false'])
+    badlist = schema.add_parser('badlist').add_subparsers(dest='operation', required=True)
+    show = badlist.add_parser('show'); show.add_argument('--after'); show.add_argument('--limit', type=int, default=100)
+    for operation in ['prepare', 'upload']:
+        command = badlist.add_parser(operation); command.add_argument('input_file', help='UTF-8 lines, or - for stdin')
+        command.add_argument('--pre-hashed', action='store_true', help='Input already contains SHA-256 hexadecimal digests')
+        if operation == 'prepare': command.add_argument('output_file', help='Create a new private digest file; never overwrite')
+        else: command.add_argument('--dry-run', action='store_true', help='Validate locally without server access or mutation')
     denied = schema.add_parser('denied-names').add_subparsers(dest='operation', required=True)
     denied.add_parser('list')
     denied.add_parser('set', help='Explicitly replace the entire configurable list').add_argument('names', nargs='*')
@@ -434,6 +442,14 @@ def main(argv=None):
         else:
             command_options.append(argument); index += 1
     args = parser().parse_args(global_options + command_options)
+    if args.command == 'system' and args.action == 'badlist' and (args.operation == 'prepare' or getattr(args, 'dry_run', False)):
+        spool, counts = dgp_badlist.prepare(args.input_file, args.pre_hashed)
+        with spool:
+            if args.operation == 'prepare':
+                dgp_badlist.save_prepared(spool, args.output_file)
+                counts['output_file'] = args.output_file
+            else: counts['dry_run'] = True
+        emit(counts, args.output); return
     uri, ca = configuration(args)
     path = cache_path(args, uri)
     cache = read_cache(path)
@@ -494,6 +510,14 @@ def main(argv=None):
         emit(result,args.output);return
     if args.command == 'system':
         if args.action in ('download-schema','api'): result = client.request('GET','/openapi.json')
+        elif args.action == 'badlist':
+            if args.operation == 'show':
+                query = '?limit=' + str(args.limit)
+                if args.after is not None: query += '&after=' + quote(args.after, safe='')
+                result = client.request('GET', '/api/v1/system/breached-passwords' + query)
+            else:
+                spool, counts = dgp_badlist.prepare(args.input_file, args.pre_hashed)
+                with spool: result = {**counts, **dgp_badlist.upload(client, spool)}
         elif args.action == 'denied-names':
             result = client.request('GET','/api/v1/system/denied-names') if args.operation == 'list' else client.request('PUT','/api/v1/system/denied-names',{'names':args.names})
         elif args.action == 'domain':

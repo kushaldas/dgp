@@ -28,3 +28,4 @@
 | [0024](0024-unix-names-and-local-groups.md) | Unix name presentation and explicit local-group membership | Accepted |
 | [0025](0025-tpm-cache-keys.md) | Immutable software or TPM-bound Unix cache keys | Accepted |
 | [0026](0026-privileged-home-tasks.md) | Authorized host home preparation through a separate root service | Accepted |
+| [0027](0027-breach-list-tooling.md) | Private local preparation and bounded append-only breach imports | Accepted |

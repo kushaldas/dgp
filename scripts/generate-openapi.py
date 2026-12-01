@@ -82,6 +82,8 @@ route('/system/denied-names','get','List denied and intrinsic reserved names')
 route('/system/denied-names','put','Replace configurable denied names',obj({'names':{'type':'array','items':text}},['names']),status='204')
 route('/system/anonymous','get','Inspect anonymous visibility window')
 route('/system/anonymous','put','Set anonymous visibility window',obj({'valid_from':nullable_date,'expires_at':nullable_date}),status='204')
+route('/system/breached-passwords','get','Inspect a page of exposed-password digests')
+paths['/api/v1/system/breached-passwords']['get']['parameters']=[{'name':'limit','in':'query','schema':{'type':'integer','minimum':1,'maximum':256,'default':100}},{'name':'after','in':'query','schema':{'type':'string','pattern':'^[0-9a-fA-F]{64}$'}}]
 route('/system/breached-passwords','post','Import exposed-password digests',obj({'sha256':{'type':'array','maxItems':128,'items':{'type':'string','pattern':'^[0-9a-fA-F]{64}$'}}},['sha256']),status='204')
 route('/system/domain/image','put','Upload validated domain image',status='204')
 paths['/api/v1/system/domain/image']['put']['requestBody']={'required':True,'content':{'application/octet-stream':{'schema':{'type':'string','format':'binary'}}}}

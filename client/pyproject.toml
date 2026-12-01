@@ -19,4 +19,4 @@ requires = ["setuptools>=80"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-py-modules = ["dgp_client", "dgpctl", "dgp_unix", "dgp_unix_key", "dgp_unix_home", "dgp_mail_sender"]
+py-modules = ["dgp_client", "dgpctl", "dgp_badlist", "dgp_unix", "dgp_unix_key", "dgp_unix_home", "dgp_mail_sender"]

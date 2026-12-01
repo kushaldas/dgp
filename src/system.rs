@@ -21,6 +21,7 @@ pub fn configure(routes: &mut web::ServiceConfig) {
             "/system/breached-passwords",
             web::post().to(import_breaches),
         )
+        .route("/system/breached-passwords", web::get().to(list_breaches))
         .route("/public/persons", web::get().to(public_people))
         .route("/public/persons/{entry}", web::get().to(public_person))
         .route("/public/groups", web::get().to(public_groups))
@@ -455,4 +456,49 @@ async fn import_breaches(
     audit(&tx, &access.actor(), "password.breach_import").await?;
     tx.commit().await?;
     Ok(HttpResponse::NoContent().finish())
+}
+
+/// Digests are ordered by their primary key, with a bounded opaque-by-value cursor.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BreachPage {
+    after: Option<String>,
+    limit: Option<u16>,
+}
+
+/// Inspect only one page of digest metadata under current domain-admin authority.
+async fn list_breaches(
+    actor: Operator,
+    state: web::Data<AppState>,
+    query: web::Query<BreachPage>,
+) -> Result<HttpResponse, ApiError> {
+    if !actor.access(&state.db).await?.has("domain_admins") {
+        return Err(ApiError::Forbidden);
+    }
+    let limit = query.limit.unwrap_or(100);
+    if !(1..=256).contains(&limit)
+        || query.after.as_ref().is_some_and(|value| {
+            value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+    {
+        return Err(ApiError::Invalid(
+            "limit must be 1..256 and after must be a SHA-256 hexadecimal digest",
+        ));
+    }
+    let after = query.after.as_ref().map(|value| value.to_ascii_lowercase());
+    let rows = sql::all(
+        &state.db,
+        "SELECT hash FROM breached_password WHERE ($1::text IS NULL OR hash>$1) ORDER BY hash LIMIT $2",
+        vec![after.into(), (i64::from(limit) + 1).into()],
+    ).await?;
+    let mut items: Vec<String> = rows
+        .iter()
+        .map(|row| row.try_get("", "hash"))
+        .collect::<Result<_, _>>()?;
+    let more = items.len() > usize::from(limit);
+    if more {
+        items.pop();
+    }
+    let next_after = if more { items.last().cloned() } else { None };
+    Ok(HttpResponse::Ok().json(json!({"items":items,"next_after":next_after})))
 }
