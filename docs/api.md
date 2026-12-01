@@ -944,3 +944,14 @@ add command over that endpoint's unversioned replacement contract.
 server's supported request schemas. `system api download-schema` is an alias for
 `system download-schema`. Schema commands require normal authenticated API access;
 they do not change the schema or expose database internals.
+
+
+### Unix daemon host presentation
+
+The existing local socket protocol now supports configured SPN name presentation
+and explicit local-group membership grafts; HTTP identity responses remain
+canonical. Account lookup responses add `directory_groups` (canonical remote
+memberships for login policy) while `groups` contains presented supplementary
+memberships, including mapped groups marked `local:true`. Local-group lookup
+responses preserve local names/GIDs/members and merge permitted remote member
+names. See `docs/unix.md` for configuration, precedence and cache semantics.

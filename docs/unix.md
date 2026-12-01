@@ -67,7 +67,41 @@ expiry and allowed-group rules are still evaluated on every offline login.
 
 The default cache refresh is five minutes and offline ceiling one day (configurable
 up to seven days). Remote revocation cannot reach a disconnected host; use a short
-ceiling or zero when offline login is unsuitable. TPM binding, local group grafts,
+ceiling or zero when offline login is unsuitable. TPM binding,
 bind-mount home aliases and non-Linux adapters remain explicit
 follow-up work. Current integration tests use real glibc `getent`, `id` and
 `pamtester` inside the Debian/Python 3.15 test container.
+
+
+## Local group membership and Unix names
+
+`uid_attr_map` and `gid_attr_map` independently select `name` (default) or `spn`.
+SPNs are `name@<configured-directory-host>` and only that origin's suffix is
+accepted. An IPv6 literal origin cannot supply a colon-free Unix SPN; use a DNS
+origin for SPN names. Lookups, password authentication (including offline login)
+and SSH helpers normalize the same way. Cached identities remain canonical,
+and UUID home paths remain stable when presentation settings change.
+
+To extend an existing local group's membership without editing `/etc/group`:
+
+```toml
+[[provider.map_group]]
+local = "libvirt"
+with = "virt-admins" # POSIX directory group name, SPN or UUID
+```
+
+Both `getent group libvirt` and `id USER` include the grafted membership. The local
+group retains its name, number and original members. Several source groups may
+map to one local group. Directory errors never remove original local members;
+remote memberships use the normal refresh/offline ceilings. A refreshed live
+revocation removes membership. Mapping configuration changes take effect after
+a daemon restart. Local passwd/group edits are detected through file metadata,
+and unchanged local files are served from a parsed cache.
+
+Local identities retain precedence by presented name and numeric ID. Directory
+members cannot become a conflicting local user through a graft; remote group
+numbers that collide with local groups do not silently grant those local roles.
+Use an explicit mapping to grant a local group. The configured local-account
+override remains an administrator-controlled exception. Grafted OS groups are
+kept separate from directory memberships used for `pam_allowed_login_groups`;
+a map alone does not grant permission to log in.

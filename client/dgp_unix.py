@@ -35,6 +35,16 @@ def configuration(path):
         return tomllib.load(stream)
 
 
+def canonical_name(key, origin):
+    """Accept only this origin's SPNs; never strip a foreign identity's domain."""
+    if '@' in key:
+        name, domain = key.rsplit('@', 1)
+        if not name or domain.lower() != urlsplit(origin).hostname:
+            raise ApiError('Unknown directory domain.', 404)
+        return name
+    return key
+
+
 def valid(account):
     """Re-evaluate absolute validity locally rather than trusting a cached boolean."""
     now = dt.datetime.now(dt.timezone.utc)
@@ -131,22 +141,83 @@ class Provider:
         self.cache_timeout = min(max(int(config.get('cache_timeout', 300)), 0), 86400)
         self.offline_timeout = min(max(int(config.get('offline_timeout', 86400)), 0), 604800)
         self.auth_lock = threading.Lock()
+        self.host = urlsplit(self.client.uri).hostname
+        self.local_lock = threading.RLock()
+        self.local_files = {}
+        for option in ('uid_attr_map', 'gid_attr_map'):
+            if config.get(option, 'name') not in ('name', 'spn'):
+                raise ApiError(option + ' must be name or spn.')
+        self.group_maps = self.provider.get('map_group', [])
+        if not isinstance(self.group_maps, list) or len(self.group_maps) > 128:
+            raise ApiError('At most 128 local group mappings are supported.')
+        for mapping in self.group_maps:
+            if not isinstance(mapping, dict) or set(mapping) != {'local', 'with'} or any(not isinstance(value, str) or not value or len(value) > 320 or any(c in value for c in ('/', chr(92), ':', chr(10), chr(13), chr(0))) for value in mapping.values()):
+                raise ApiError('Group mappings require bounded local and with identifiers.')
+            self.directory_key(mapping['with'])
+
+
+    def local_records(self, kind):
+        """Cache parsed local files until their inode, size or modification time changes."""
+        path = self.config.get('passwd_path', '/etc/passwd') if kind == 'accounts' else self.config.get('group_path', '/etc/group')
+        info = os.stat(path)
+        fingerprint = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+        with self.local_lock:
+            old = self.local_files.get(kind)
+            if old and old[0] == fingerprint:
+                return old[1]
+            records = []
+            for line in Path(path).read_text().splitlines():
+                fields = line.split(':')
+                if len(fields) != (7 if kind == 'accounts' else 4) or not fields[2].isdigit():
+                    continue
+                if kind == 'accounts':
+                    if not fields[3].isdigit(): continue
+                    records.append({'name': fields[0], 'uidnumber': int(fields[2]), 'gidnumber': int(fields[3]), 'display_name': fields[4], 'home': fields[5], 'shell': fields[6], 'local': True})
+                else:
+                    records.append({'name': fields[0], 'gidnumber': int(fields[2]), 'members': fields[3].split(',') if fields[3] else [], 'local': True})
+            self.local_files[kind] = (fingerprint, records)
+            return records
 
     def local(self, kind, key):
-        """Read local files directly, avoiding recursion through our own NSS module."""
-        path = self.config.get('passwd_path', '/etc/passwd') if kind == 'accounts' else self.config.get('group_path', '/etc/group')
-        for line in Path(path).read_text().splitlines():
-            fields = line.split(':')
-            if len(fields) != (7 if kind == 'accounts' else 4) or not fields[2].isdigit():
-                continue
-            if key not in (fields[0], fields[2]):
-                continue
-            if fields[0] in self.provider.get('allow_local_account_override', []):
-                continue
-            if kind == 'accounts':
-                return {'name': fields[0], 'uidnumber': int(fields[2]), 'gidnumber': int(fields[3]), 'display_name': fields[4], 'home': fields[5], 'shell': fields[6], 'local': True}
-            return {'name': fields[0], 'gidnumber': int(fields[2]), 'members': fields[3].split(',') if fields[3] else [], 'local': True}
+        """Read local files without NSS recursion; configured overrides remain explicit."""
+        for value in self.local_records(kind):
+            number = value['uidnumber'] if kind == 'accounts' else value['gidnumber']
+            if key in (value['name'], str(number)) and value['name'] not in self.provider.get('allow_local_account_override', []):
+                return dict(value)
         return None
+
+    def directory_key(self, key):
+        """Normalize account and group selectors consistently across local consumers."""
+        return canonical_name(key, self.client.uri)
+
+    def unix_name(self, name, kind):
+        """Presentation mappings never rewrite cached canonical identities."""
+        mode = self.config.get('uid_attr_map' if kind == 'accounts' else 'gid_attr_map', 'name')
+        if mode == 'spn' and ':' in self.host:
+            raise ApiError('SPN Unix names require a DNS name or IPv4 origin.')
+        return name + '@' + self.host if mode == 'spn' else name
+
+    def matches_group(self, selector, group):
+        """Compare a configured group selector to its immutable ID or canonical name."""
+        name = group.get('directory_name', group['name'])
+        return selector in (group.get('uuid'), name, name + '@' + self.host)
+
+    def mapped_local_group(self, group):
+        """Extend a local group's members while retaining its local name and number."""
+        members = set(group['members'])
+        for mapping in self.group_maps:
+            if mapping['local'] != group['name']: continue
+            try:
+                remote = self.remote_lookup('groups', self.directory_key(mapping['with']))
+            except ApiError:
+                # Unavailable or denied directory groups never remove local members.
+                continue
+            for name in remote.get('members', []):
+                presented = self.unix_name(name, 'accounts')
+                if self.local('accounts', presented) is None:
+                    members.add(presented)
+        return {**group, 'members': sorted(members)}
+
 
     def store_account(self, value):
         """Store by immutable UUID, and make names and numbers non-authoritative aliases."""
@@ -161,17 +232,21 @@ class Provider:
         self.cache.delete('password:' + identity)
 
     def lookup(self, kind, key, fresh=False):
-        """Online 4xx responses never fall back to stale records."""
-        if kind not in ('accounts', 'groups') or len(key) > 128:
+        """Local names/numbers win; explicit SPNs are scoped to this provider."""
+        if kind not in ('accounts', 'groups') or len(key) > 320:
             raise ApiError('Invalid lookup.', 400)
         local = self.local(kind, key)
         if local:
-            return local
+            return self.mapped_local_group(local) if kind == 'groups' else local
+        return self.present(self.remote_lookup(kind, self.directory_key(key), fresh), kind)
+
+    def remote_lookup(self, kind, key, fresh=False):
+        """Lookup a canonical directory record without recursively applying local maps."""
         identity = self.cache.get('alias:' + kind + ':' + key, self.offline_timeout) or key
         cache_key = kind + ':' + identity
         cached = self.cache.get(cache_key, self.cache_timeout)
         if cached is not None and not fresh:
-            return self.present(cached, kind)
+            return cached
         try:
             value = self.client.request('GET', '/api/v1/unix/' + kind + '/' + quote(key, safe=''))
         except ApiError as error:
@@ -183,36 +258,61 @@ class Provider:
             cached = self.cache.get(cache_key, self.offline_timeout)
             if cached is None:
                 raise
-            return self.present(cached, kind)
+            return cached
         if kind == 'accounts':
             self.store_account(value)
         else:
             self.cache.put('groups:' + value['uuid'], value)
             for alias in (value['name'], str(value['gidnumber'])):
                 self.cache.put('alias:groups:' + alias, value['uuid'])
-        return self.present(value, kind)
+        return value
 
     def present(self, value, kind):
-        """Derive local presentation only; cached identity and home UUID remain stable."""
+        """Derive host names and local membership from canonical cached records."""
         value = dict(value)
+        raw_name = value['name']
+        value['name'] = self.unix_name(raw_name, kind)
+        # Remote names or numeric IDs cannot alias an unrelated local identity.
+        if self.local(kind, value['name']) or self.local(kind, str(value['gidnumber'])):
+            raise ApiError('Directory identity conflicts with a local identity.', 404)
         if kind == 'accounts':
             value['valid'] = valid(value)
             value['display_name'] = value['display_name'].replace(':', ' ')
             home_attr = self.config.get('home_attr', 'uuid')
             if home_attr not in ('uuid', 'name', 'spn'):
                 raise ApiError('Invalid home_attr configuration.')
-            suffix = value['name'] + '@' + urlsplit(self.client.uri).hostname if home_attr == 'spn' else value[home_attr]
+            suffix = raw_name + '@' + self.host if home_attr == 'spn' else raw_name if home_attr == 'name' else value['uuid']
             value['home'] = str(Path(self.config.get('home_prefix', '/home')) / suffix)
             value['shell'] = value.get('shell') or self.config.get('default_shell', '/bin/sh')
+            memberships = []
+            for group in value.get('groups', []):
+                if not self.local('groups', self.unix_name(group['name'], 'groups')) and not self.local('groups', str(group['gidnumber'])):
+                    memberships.append({**group, 'directory_name':group['name'], 'name':self.unix_name(group['name'], 'groups')})
+            for mapping in self.group_maps:
+                if any(self.matches_group(mapping['with'], group) for group in value.get('groups', [])):
+                    local = self.local('groups', mapping['local'])
+                    if local and all(group['gidnumber'] != local['gidnumber'] for group in memberships):
+                        memberships.append({'name':local['name'],'gidnumber':local['gidnumber'],'local':True})
+            # Keep canonical remote membership separately for host login policy.
+            value['directory_groups'] = value.get('groups', [])
+            value['groups'] = memberships
+        else:
+            value['members'] = [self.unix_name(name, 'accounts') for name in value.get('members', []) if self.local('accounts', self.unix_name(name, 'accounts')) is None]
         return value
 
     def allowed(self, account):
-        """An empty allowed-group list denies all directory logins."""
+        """Mapped local roles never become directory login authorization groups."""
         if account.get('local') or not valid(account):
             return False
-        allowed = set(self.provider.get('pam_allowed_login_groups', []))
-        host = urlsplit(self.client.uri).hostname
-        return any(allowed.intersection({group['name'], group['uuid'], group['name'] + '@' + host}) for group in account.get('groups', []))
+        allowed = self.provider.get('pam_allowed_login_groups', [])
+        return any(self.matches_group(selector, group) for selector in allowed for group in account.get('directory_groups', account.get('groups', [])) if not group.get('local'))
+
+    def host_allowed(self, account):
+        """Apply local-identity precedence to online and cached password logins alike."""
+        try:
+            return self.allowed(self.present(account, 'accounts'))
+        except ApiError:
+            return False
 
     @staticmethod
     def verifier(password, salt):
@@ -221,7 +321,11 @@ class Provider:
 
     def authenticate(self, name, password):
         """Serialize password attempts, persist offline backoff and reject live denials."""
-        if len(password) > 512 or len(name) > 128 or self.local('accounts', name):
+        if len(password) > 512 or len(name) > 320 or self.local('accounts', name):
+            return False
+        try:
+            name = self.directory_key(name)
+        except ApiError:
             return False
         with self.auth_lock:
             try:
@@ -233,7 +337,7 @@ class Provider:
                 identity = self.cache.get('alias:accounts:' + name, self.offline_timeout) or name
                 account = self.cache.get('accounts:' + identity, self.offline_timeout)
                 credential = self.cache.get('password:' + identity, self.offline_timeout)
-                if not account or not credential or not self.allowed(account):
+                if not account or not credential or not self.host_allowed(account):
                     return False
                 if time.time() < credential.get('locked_until', 0):
                     return False
@@ -248,7 +352,7 @@ class Provider:
                 self.cache.put('password:' + identity, credential)
                 return accepted
             self.store_account(account)
-            if not self.allowed(account):
+            if not self.host_allowed(account):
                 self.cache.delete('password:' + account['uuid'])
                 return False
             salt = os.urandom(16)
@@ -266,8 +370,11 @@ class Provider:
                 for value in self.client.collection('/api/v1/unix/' + kind):
                     if len(remote) >= 10000:
                         raise ApiError('Directory enumeration exceeds 10000 entries.', 413)
-                    if self.local(kind, value['name']) is None:
-                        remote.append(value)
+                    try:
+                        self.present(value, kind)
+                    except ApiError:
+                        continue
+                    remote.append(value)
                 self.cache.put('enumeration:' + kind, remote)
             except ApiError as error:
                 if error.status is not None and error.status < 500:
@@ -277,9 +384,9 @@ class Provider:
                 if remote is None:
                     raise
             snapshot = remote
-        local_path = self.config.get('passwd_path', '/etc/passwd') if kind == 'accounts' else self.config.get('group_path', '/etc/group')
-        names = [line.split(':', 1)[0] for line in Path(local_path).read_text().splitlines() if ':' in line]
-        local = [value for name in names if (value := self.local(kind, name)) is not None]
+        local = [value for record in self.local_records(kind) if (value := self.local(kind, record['name'])) is not None]
+        if kind == 'groups': local = [self.mapped_local_group(value) for value in local]
+        snapshot = [value for value in snapshot if not self.local(kind, self.unix_name(value['name'], kind)) and not self.local(kind, str(value['gidnumber']))]
         records = local + snapshot
         if index >= len(records):
             return None
@@ -400,7 +507,7 @@ def authorized_keys_main():
             token_path = provider.get('service_account_token_path')
             token = Path(token_path).read_text().strip() if token_path else None
             client = Client(config['uri'], config.get('ca_path'), token, timeout=config.get('request_timeout', 5))
-            result = client.request('GET', '/api/v1/unix/ssh/' + quote(args.name, safe=''))
+            result = client.request('GET', '/api/v1/unix/ssh/' + quote(canonical_name(args.name, client.uri), safe=''))
             keys = [key['public_key'] for key in result['items']]
         else:
             keys = request_socket(config.get('socket_path', '/run/dgp/unixd.sock'), {'command': 'ssh', 'name': args.name})
