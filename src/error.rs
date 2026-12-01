@@ -9,6 +9,9 @@ pub enum ApiError {
     /// No valid operator credential was supplied.
     #[error("authentication required")]
     Unauthorized,
+    /// The authenticated principal lacks this capability or write privilege.
+    #[error("operation not permitted")]
+    Forbidden,
     /// The request violates a documented field constraint.
     #[error("{0}")]
     Invalid(&'static str),
@@ -40,6 +43,7 @@ impl ResponseError for ApiError {
     fn status_code(&self) -> StatusCode {
         match self {
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
+            Self::Forbidden => StatusCode::FORBIDDEN,
             Self::Invalid(_) => StatusCode::BAD_REQUEST,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Conflict => StatusCode::CONFLICT,

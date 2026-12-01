@@ -1,14 +1,14 @@
 # DGP
 
 DGP is an identity directory built on the sibling `../tunnelbana` application
-runtime, SeaORM 2.0.4, and PostgreSQL 18. This is the first implementation
-milestone: a protected person directory, not yet a production identity provider.
+runtime, SeaORM 2.0.4, and PostgreSQL 18.
 
-Implemented: account creation, UUID lookup, bounded search/listing, full attribute
-replacement, name history, ordered email aliases, validity windows, optimistic
-concurrency, transactional audit metadata, and recycling/revival. The public page
-uses a simple white background. Named-user authentication, groups, fine-grained
-roles, credentials, self-service and protocol integrations are still pending.
+Implemented slices include the person directory, nested groups and delegated
+management, inherited policies, staged passkey and password/TOTP enrollment,
+read-only sessions with reauthentication for writes, PII projections, owned service
+accounts and API tokens, a simple white account portal, a Python CLI, and OpenAPI
+with self-hosted Swagger UI. Protocol integrations and the other remaining work
+are tracked explicitly below.
 
 The files in [features/](features/README.md) describe the target platform. They
 are specifications, **not claims of implemented functionality**. See the
@@ -46,12 +46,13 @@ certificate and protected secrets for any nonlocal deployment. The Compose setup
 is for development, binds the app to localhost, and does not publish PostgreSQL.
 The PostgreSQL 18 data volume mounts at `/var/lib/postgresql`.
 
-All directory endpoints require the generated operator bearer token from
-`/run/dgp/bootstrap-token`. Retrieve it only into a protected secret manager or
-trusted terminal using `docker compose exec app cat /run/dgp/bootstrap-token`.
-It grants full directory read/write access. It is an initial bootstrap mechanism,
-not an implementation of user sessions, reauthentication, roles, or service tokens.
-Do not put real personal data in this preview.
+Provision the first named people and platform administrators with the generated
+bootstrap bearer from `/run/dgp/bootstrap-token`. Retrieve it into a protected
+terminal using `docker compose exec app cat /run/dgp/bootstrap-token`. Create their
+person records, assign `idm_admins` or `system_admins`, and issue credential-reset
+invitations so they enroll their own credentials. Named sessions and service tokens
+then use the same directory API. `POST /api/v1/bootstrap/complete` persistently
+retires the bootstrap credential once both administrative roles have enrolled.
 
 `GET /status` returns JSON `true` (200) or `false` (503) after a database query.
 Tunnelbana's inherited `/health` is only process liveness. Use `/status` for
@@ -95,6 +96,7 @@ runtime, independent of the Python 3.15 test client.
 | Setting | Meaning |
 | --- | --- |
 | `DGP_CONFIG` | Tunnelbana-compatible TOML, default `/app/config/server.toml` |
+| `DGP_ORIGIN` | Exact public HTTPS origin for WebAuthn and browser writes |
 | `DGP_BIND` | Listener, default `0.0.0.0:8443` |
 | `DGP_DB_HOST` | PostgreSQL TLS hostname, default `db` |
 | `DGP_DB_PASSWORD_FILE` | PostgreSQL password file; database and user are `dgp` |
@@ -111,3 +113,15 @@ Development data survives `docker compose down`. `docker compose down -v`
 permanently deletes that project's directory and secrets; it is not an upgrade or
 certificate renewal command. Backup/restore and automatic recycle expiry remain
 future milestones.
+
+Named users can enroll through `/ui/reset`, then use `/ui` for passkey or
+password/TOTP sign-in. Sessions start read-only; **Enable changes** reauthenticates
+with the original credential. Credential edits have explicit commit/cancel controls.
+Set `DGP_ORIGIN` to the exact HTTPS origin users visit before enrolling passkeys.
+
+The Python 3.15 client lives in `client/` (`uv tool install ./client`). Configure
+`~/.config/dgp/client.toml` with `uri` and `ca_path`, or use `DGP_URL` and `DGP_CA`.
+`dgpctl login --name alice`, `dgpctl reauth`, and `dgpctl person list -o json` share
+the portal's session and authorization rules. Service automation can set
+`DGP_API_TOKEN`. Interactive API documentation is available at `/docs`; download
+the versioned specification from `/openapi.json`.

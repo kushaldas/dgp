@@ -8,7 +8,43 @@ pub struct Migrator;
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(m20261130_000001_directory::Migration)]
+        vec![
+            Box::new(m20261130_000001_directory::Migration),
+            Box::new(m20261201_000002_groups::Migration),
+            Box::new(m20261201_000003_auth::Migration),
+            Box::new(m20261201_000004_services::Migration),
+        ]
+    }
+}
+
+/// Shared namespace, built-in roles and nested memberships.
+mod m20261201_000002_groups {
+    use super::*;
+
+    /// Add directory groups without rewriting the existing person migration.
+    pub struct Migration;
+
+    impl MigrationName for Migration {
+        fn name(&self) -> &str {
+            "m20261201_000002_groups"
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl MigrationTrait for Migration {
+        async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+            manager
+                .get_connection()
+                .execute_unprepared(include_str!("../migrations/0002_groups.sql"))
+                .await?;
+            Ok(())
+        }
+
+        async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+            Err(DbErr::Custom(
+                "directory migrations are irreversible".into(),
+            ))
+        }
     }
 }
 
@@ -38,6 +74,75 @@ mod m20261130_000001_directory {
             Err(DbErr::Custom(
                 "directory migration is irreversible; restore a backup".into(),
             ))
+        }
+    }
+}
+
+/// Persistent credentials, single-use enrollment and revocable sessions.
+mod m20261201_000003_auth {
+    use super::*;
+    /// Add credential/session storage without exposing bearer secrets.
+    pub struct Migration;
+
+    impl MigrationName for Migration {
+        fn name(&self) -> &str {
+            "m20261201_000003_auth"
+        }
+    }
+    #[async_trait::async_trait]
+    impl MigrationTrait for Migration {
+        async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+            manager
+                .get_connection()
+                .execute_unprepared(include_str!("../migrations/0003_auth.sql"))
+                .await?;
+            Ok(())
+        }
+        async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+            Err(DbErr::Custom(
+                "authentication migrations are irreversible".into(),
+            ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Inline migration modules must have unique identifiers; preserve the first release name.
+    #[test]
+    fn migration_names_remain_unique() {
+        let migrations = Migrator::migrations();
+        let names = migrations
+            .iter()
+            .map(|m| m.name())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(names.len(), migrations.len());
+        assert_eq!(migrations[0].name(), "migration");
+    }
+}
+
+/// Owned machine identities and individually revocable credentials.
+mod m20261201_000004_services {
+    use super::*;
+    /// Add service account storage to the common directory namespace.
+    pub struct Migration;
+    impl MigrationName for Migration {
+        fn name(&self) -> &str {
+            "m20261201_000004_services"
+        }
+    }
+    #[async_trait::async_trait]
+    impl MigrationTrait for Migration {
+        async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+            manager
+                .get_connection()
+                .execute_unprepared(include_str!("../migrations/0004_services.sql"))
+                .await?;
+            Ok(())
+        }
+        async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+            Err(DbErr::Custom("service migrations are irreversible".into()))
         }
     }
 }

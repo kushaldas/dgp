@@ -9,5 +9,14 @@ pub mod config;
 pub mod domain;
 pub mod entity;
 pub mod error;
+pub mod groups;
 pub mod migration;
+pub mod policy;
 pub mod service;
+
+pub mod credentials;
+pub mod login;
+pub mod schema;
+pub mod security;
+pub mod services;
+pub mod sql;

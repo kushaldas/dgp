@@ -7,14 +7,14 @@ solely because its foundation exists.
 | Feature | Current status and remaining work |
 | --- | --- |
 | 00 Platform | Tunnelbana runtime, mandatory HTTPS, PostgreSQL 18, Compose, container tests; full identity platform pending |
-| 01 Accounts | Person CRUD/search, UUIDs, aliases, PII protection, history, validity, revision checks, recycling; self-service, anonymous/service accounts, configurable denied names and name memorial pending |
-| 02 Groups | Pending: group schema, nested membership, cycle handling, delegation, built-in roles |
-| 03 Credentials | Pending: passkeys, passwords/TOTP, recovery, scoped credentials, enrollment |
-| 04 Authentication | Only explicit operator bootstrap boundary; named principals, sessions and step-up pending |
-| 05 Account policy | Pending: policy composition and enforcement |
-| 06 Roles/access | Pending: capability evaluation, PII projections and high-privilege protection |
-| 07 Service accounts | Pending: ownership, tokens, rotation, scope and expiry |
-| 08 User portal | Simple white public landing page only; sign-in, profile and self-service pending |
+| 01 Accounts | Person CRUD/search, UUIDs, aliases, PII projection, history, validity, revisions, recycling and controlled self-service; service accounts implemented; anonymous, configurable denied names and name memorial pending |
+| 02 Groups | Group CRUD, shared namespace, nested/automatic membership, concurrent cycle rejection, built-in roles, live delegation and privileged-descendant protection implemented; CLI graph export available |
+| 03 Credentials | Staged passkeys/password-TOTP, recovery codes, single-use enrollment, encrypted material, soft locks and revocation implemented; attestation, scoped legacy credentials, certificate auth, breach-list management and legacy imports pending |
+| 04 Authentication | Named read-only sessions, same-credential step-up, live policy/validity checks, revocation, domain epoch and bootstrap retirement implemented; public signup, inbound federation and identity verification pending |
+| 05 Account policy | Validated strict composition; session/privilege expiry, credential strength, password floors and result limits enforced; attestation and legacy fallback enforcement await their credential paths |
+| 06 Roles/access | Built-in capability evaluation, transaction-time rechecks, PII/mail projections and high-privilege delegation/recovery protection implemented; custom profiles and additional integration capabilities pending |
+| 07 Service accounts | Owned service CRUD, compact signed read-only/write tokens, issuance ceilings, live membership, expiry and individual revocation implemented; generated passwords and OAuth exchanges pending |
+| 08 User portal | Simple white portal with real passkey/MFA sign-in, step-up, profile editing, credential staging/commit/cancel and sessions; application launch/consent, device invitations and email recovery pending |
 | 09 OIDC | Upstream runtime available; DGP plugins disabled until real auth, policy and shared stores exist |
 | 10 LDAP | Pending |
 | 11 Unix/Linux | Pending; add distribution-specific container tests with implementation |
@@ -29,19 +29,16 @@ solely because its foundation exists.
 | 20 Monitoring | Public DB readiness and runtime logging; metrics, OTel and auth-event stream pending |
 | 21 Email | Pending |
 | 22 Branding | Simple DGP page; configurable domain branding pending |
-| 23 CLI/API | Documented protected person HTTP API; general client CLI and other APIs pending |
+| 23 CLI/API | Python 3.15 client/CLI, instance/session stores, structured account/group/service operations, raw mode, graph output, OpenAPI and local Swagger UI implemented; broader integration commands and OAuth tester pending |
 | 24 Hardening | Deferred by request; retain the foundation's TLS, secret handling, bounded requests and container defaults |
 | 25 Planning | Deferred by request; local Compose environment remains available for development/tests |
 
 ## Next implementation slices
 
-1. Groups and principal/capability model, including taint propagation and safe
-   delegation. Add PostgreSQL concurrency and authorization-matrix tests.
-2. Named-user enrollment, credentials, sessions and short-lived write privilege;
-   retire the broad bootstrap credential after enrollment. Add browser ceremonies
-   and revocation tests before enabling protocol issuance.
-3. Group policy, service accounts, self-service and OIDC with persistent shared
-   replay/token stores; then the remaining integrations and tooling.
+1. System settings, anonymous/POSIX/SSH directory views and remaining account rules.
+2. OIDC application registration, consent and persistent protocol/replay stores;
+   then LDAP, Unix, RADIUS, synchronization and declarative reconciliation.
+3. Email, branding, monitoring/maintenance and the remaining credential paths.
 
 Features 14, 17, 18, 24 and 25 will be handled separately at the user's request.
 Their descriptions remain as reference specifications, not active implementation
@@ -49,5 +46,4 @@ work. Existing account deletion and baseline transport/container behavior remain
 in place; this does not imply completing the deferred feature chapters.
 
 Each slice needs an ADR, updated API/status documentation, container acceptance
-tests and a local commit. The broad feature catalog needs multiple slices; this
-first milestone deliberately does not claim that it implements all of them.
+tests and a local commit. The broad feature catalog needs multiple slices; each milestone records its remaining work rather than claiming the whole catalog.

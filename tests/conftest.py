@@ -9,6 +9,12 @@ import pytest
 
 
 @pytest.fixture(scope="session")
+def migration_count():
+    """Every checked-in schema migration must be registered and applied."""
+    return len(list(Path("/tests/migrations").glob("*.sql")))
+
+
+@pytest.fixture(scope="session")
 def base_url():
     """Use the TLS name included in the container's generated certificate."""
     return os.environ["DGP_TEST_URL"]

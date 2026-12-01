@@ -1,7 +1,7 @@
 """Executed separately after Compose restarts the running application."""
 
 
-def test_persistence_after_restart(api, db):
+def test_persistence_after_restart(api, db, migration_count):
     """Startup keeps the same schema and persisted directory instead of reseeding."""
     response = api.get("/api/v1/persons", params={"q": "restart_sentinel"})
     assert response.status == 200
@@ -9,4 +9,4 @@ def test_persistence_after_restart(api, db):
     assert len(entries) == 1
     assert entries[0]["display_name"] == "Survives restart"
     assert entries[0]["revision"] == 1
-    assert db.execute("SELECT count(*) FROM seaql_migrations").fetchone()[0] == 1
+    assert db.execute("SELECT count(*) FROM seaql_migrations").fetchone()[0] == migration_count

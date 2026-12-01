@@ -1,0 +1,785 @@
+//! Transactional credential enrollment and recovery with single-use invitations.
+
+use crate::{api::AppState, auth::Operator, error::ApiError, groups, security, sql};
+use chrono::{DateTime, Duration, Utc};
+use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tunnelbana_runtime::actix_web::{HttpResponse, web};
+use uuid::Uuid;
+use webauthn_rs::prelude::*;
+
+/// A short-lived edit capability travels in a header, never in URLs or access logs.
+struct EditToken(String);
+impl tunnelbana_runtime::actix_web::FromRequest for EditToken {
+    type Error = ApiError;
+    type Future = std::future::Ready<Result<Self, ApiError>>;
+    fn from_request(
+        request: &tunnelbana_runtime::actix_web::HttpRequest,
+        _: &mut tunnelbana_runtime::actix_web::dev::Payload,
+    ) -> Self::Future {
+        let mut values = request.headers().get_all("x-dgp-credential-update");
+        let token = values
+            .next()
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| v.len() <= 128);
+        std::future::ready(if values.next().is_some() {
+            Err(ApiError::Unauthorized)
+        } else {
+            token.map(|v| Self(v.into())).ok_or(ApiError::Unauthorized)
+        })
+    }
+}
+
+/// Bind all credential routes to the version-one scope.
+pub fn configure(routes: &mut web::ServiceConfig) {
+    routes
+        .route("/persons/{id}/credential-reset", web::post().to(reset))
+        .route("/persons/{id}/credentials", web::get().to(status))
+        .route(
+            "/persons/{id}/credential-updates",
+            web::post().to(start_authenticated),
+        )
+        .route(
+            "/persons/{id}/softlock-reset",
+            web::post().to(softlock_reset),
+        )
+        .route("/credential-updates", web::post().to(start_reset))
+        .route("/credential-updates/current", web::get().to(update_status))
+        .route("/credential-updates/current", web::delete().to(cancel))
+        .route(
+            "/credential-updates/current/mfa/start",
+            web::post().to(mfa_start),
+        )
+        .route(
+            "/credential-updates/current/mfa/finish",
+            web::post().to(mfa_finish),
+        )
+        .route(
+            "/credential-updates/current/passkey/start",
+            web::post().to(passkey_start),
+        )
+        .route(
+            "/credential-updates/current/passkey/finish",
+            web::post().to(passkey_finish),
+        )
+        .route("/credential-updates/current/remove", web::post().to(remove))
+        .route("/credential-updates/current/commit", web::post().to(commit));
+}
+
+/// Invitation lifetime; extensions are bounded even for administrators.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResetInput {
+    ttl: Option<u32>,
+}
+
+/// Issue a secret invitation, with target authority checked in the same transaction.
+async fn reset(
+    actor: Operator,
+    state: web::Data<AppState>,
+    id: web::Path<Uuid>,
+    input: web::Json<ResetInput>,
+) -> Result<HttpResponse, ApiError> {
+    let ttl = input.ttl.unwrap_or(3600);
+    if !(1..=86400).contains(&ttl) {
+        return Err(ApiError::Invalid("reset lifetime must be 1..86400 seconds"));
+    }
+    let tx = state.db.begin().await?;
+    groups::lock_graph(&tx).await?;
+    let access = actor.credential_write(&tx, *id, false).await?;
+    live_person(&tx, *id).await?;
+    let token = security::token()?;
+    sql::exec(
+        &tx,
+        "INSERT INTO credential_reset(token_hash,person_id,expires_at,actor) VALUES($1,$2,$3,$4)",
+        vec![
+            security::token_hash(&token).into(),
+            (*id).into(),
+            (Utc::now() + Duration::seconds(ttl.into())).into(),
+            access.actor().into(),
+        ],
+    )
+    .await?;
+    event(&tx, *id, None, "credential.reset_issued").await?;
+    tx.commit().await?;
+    Ok(HttpResponse::Created().json(json!({"token":token,"expires_in":ttl,"url":format!("{}/ui/reset#token={token}",state.origin)})))
+}
+
+/// Keep account existence and validity checks shared by every credential path.
+pub async fn live_person<C: ConnectionTrait>(
+    db: &C,
+    id: Uuid,
+) -> Result<(String, String), ApiError> {
+    let row = sql::one(db, "SELECT name,display_name FROM person WHERE id=$1 AND deleted_at IS NULL AND (valid_from IS NULL OR valid_from<=now()) AND (expires_at IS NULL OR expires_at>now())", vec![id.into()]).await?.ok_or(ApiError::Unauthorized)?;
+    Ok((row.try_get("", "name")?, row.try_get("", "display_name")?))
+}
+
+/// Append an event without passwords, codes, email addresses or bearer values.
+pub async fn event<C: ConnectionTrait>(
+    db: &C,
+    person: Uuid,
+    credential: Option<Uuid>,
+    event: &str,
+) -> Result<(), ApiError> {
+    sql::exec(
+        db,
+        "INSERT INTO auth_event(id,person_id,credential_id,event) VALUES($1,$2,$3,$4)",
+        vec![
+            Uuid::new_v4().into(),
+            person.into(),
+            credential.into(),
+            event.into(),
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Return safe credential metadata, never credential material or WebAuthn internals.
+async fn status(
+    actor: Operator,
+    state: web::Data<AppState>,
+    id: web::Path<Uuid>,
+) -> Result<HttpResponse, ApiError> {
+    let access = actor.access(&state.db).await?;
+    if access.person != Some(*id)
+        && !access.has("idm_people_admins")
+        && !access.has("idm_service_desk")
+    {
+        return Err(ApiError::Forbidden);
+    }
+    let rows = sql::all(&state.db, "SELECT id,label,kind,created_at,locked_until FROM credential WHERE person_id=$1 AND revoked_at IS NULL ORDER BY created_at LIMIT 64", vec![(*id).into()]).await?;
+    let mut items = Vec::new();
+    for row in rows {
+        items.push(json!({"uuid":row.try_get::<Uuid>("","id")?,"label":row.try_get::<String>("","label")?,"kind":row.try_get::<String>("","kind")?,"created_at":row.try_get::<DateTime<Utc>>("","created_at")?,"locked_until":row.try_get::<Option<DateTime<Utc>>>("","locked_until")?}));
+    }
+    Ok(HttpResponse::Ok().json(items))
+}
+
+/// An invitation is exchanged for a separate, short-lived edit capability.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartReset {
+    reset_token: String,
+}
+
+/// Begin a reset without consuming its invitation until successful commit.
+async fn start_reset(
+    state: web::Data<AppState>,
+    input: web::Json<StartReset>,
+) -> Result<HttpResponse, ApiError> {
+    if input.reset_token.len() > 128 {
+        return Err(ApiError::Unauthorized);
+    }
+    let tx = state.db.begin().await?;
+    groups::lock_graph(&tx).await?;
+    let hash = security::token_hash(&input.reset_token);
+    let row = sql::one(&tx, "SELECT person_id,actor,expires_at FROM credential_reset WHERE token_hash=$1 AND consumed_at IS NULL AND expires_at>now()", vec![hash.clone().into()]).await?.ok_or(ApiError::Unauthorized)?;
+    let id: Uuid = row.try_get("", "person_id")?;
+    live_person(&tx, id).await?;
+    let actor: String = row.try_get("", "actor")?;
+    // Replacing an uncommitted attempt avoids an unbounded set of usable edit tokens.
+    sql::exec(
+        &tx,
+        "DELETE FROM credential_update WHERE reset_hash=$1",
+        vec![hash.clone().into()],
+    )
+    .await?;
+    let token = create_update(
+        &tx,
+        id,
+        Some(hash),
+        None,
+        actor,
+        row.try_get("", "expires_at")?,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(HttpResponse::Created().json(json!({"token":token,"person":id,"unsaved":false})))
+}
+
+/// Self-service and explicit administrative edits remain bound to their live session.
+async fn start_authenticated(
+    actor: Operator,
+    state: web::Data<AppState>,
+    id: web::Path<Uuid>,
+) -> Result<HttpResponse, ApiError> {
+    let tx = state.db.begin().await?;
+    groups::lock_graph(&tx).await?;
+    let access = actor.credential_write(&tx, *id, true).await?;
+    live_person(&tx, *id).await?;
+    let token = create_update(
+        &tx,
+        *id,
+        None,
+        access.session,
+        access.actor(),
+        Utc::now() + Duration::hours(1),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(HttpResponse::Created().json(json!({"token":token,"person":*id,"unsaved":false})))
+}
+
+/// Persist an edit session; pending challenge state never leaves this table.
+async fn create_update(
+    tx: &DatabaseTransaction,
+    id: Uuid,
+    reset: Option<String>,
+    session: Option<Uuid>,
+    actor: String,
+    expires: DateTime<Utc>,
+) -> Result<String, ApiError> {
+    let token = security::token()?;
+    sql::exec(tx, "INSERT INTO credential_update(token_hash,person_id,reset_hash,session_id,actor,expires_at) VALUES($1,$2,$3,$4,$5,$6)", vec![security::token_hash(&token).into(),id.into(),reset.into(),session.into(),actor.into(),expires.into()]).await?;
+    Ok(token)
+}
+
+/// A new credential that has passed its complete proof ceremony but is not live yet.
+#[derive(Serialize, Deserialize)]
+struct Addition {
+    id: Uuid,
+    label: String,
+    kind: String,
+    material: Value,
+    webauthn_id: Option<String>,
+    last_totp_step: i64,
+}
+/// Edits are applied together, so cancellation leaves existing credentials untouched.
+#[derive(Serialize, Deserialize, Default)]
+struct Staged {
+    add: Vec<Addition>,
+    remove: Vec<Uuid>,
+}
+/// Server-held edit context with the original authority binding.
+struct Edit {
+    hash: String,
+    person: Uuid,
+    reset: Option<String>,
+    staged: Staged,
+    pending: Option<Value>,
+}
+
+/// Lock and revalidate the reset or named-session authority before every edit step.
+async fn edit(tx: &DatabaseTransaction, token: &str) -> Result<Edit, ApiError> {
+    if token.len() > 128 {
+        return Err(ApiError::Unauthorized);
+    }
+    groups::lock_graph(tx).await?;
+    let hash = security::token_hash(token);
+    let row = sql::one(
+        tx,
+        "SELECT * FROM credential_update WHERE token_hash=$1 AND expires_at>now() FOR UPDATE",
+        vec![hash.clone().into()],
+    )
+    .await?
+    .ok_or(ApiError::Unauthorized)?;
+    let person = row.try_get("", "person_id")?;
+    live_person(tx, person).await?;
+    let reset: Option<String> = row.try_get("", "reset_hash")?;
+    let session: Option<Uuid> = row.try_get("", "session_id")?;
+    if let Some(reset) = &reset {
+        let reset_row = sql::one(tx, "SELECT actor FROM credential_reset WHERE token_hash=$1 AND consumed_at IS NULL AND expires_at>now()", vec![reset.clone().into()]).await?.ok_or(ApiError::Unauthorized)?;
+        let actor: String = reset_row.try_get("", "actor")?;
+        // Invitations issued by a named administrator retain current reset authority.
+        if actor != "bootstrap" {
+            let issuer = Uuid::parse_str(&actor).map_err(|_| ApiError::Unavailable)?;
+            live_person(tx, issuer).await?;
+            let roles = groups::memberships(tx, issuer).await?;
+            let admin = roles.iter().any(|g| g.name == "idm_people_admins");
+            let helper = roles
+                .iter()
+                .any(|g| g.name == "idm_people_on_boarding" || g.name == "idm_service_desk");
+            let high = groups::memberships(tx, person)
+                .await?
+                .iter()
+                .any(|g| g.name == "idm_high_privilege");
+            if !admin && (!helper || high) {
+                return Err(ApiError::Forbidden);
+            }
+        }
+    } else if let Some(session) = session {
+        let row = sql::one(
+            tx,
+            "SELECT token_hash FROM user_session WHERE id=$1",
+            vec![session.into()],
+        )
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+        Operator::Session(row.try_get("", "token_hash")?)
+            .credential_write(tx, person, true)
+            .await?;
+    } else {
+        Operator::Bootstrap.access(tx).await?;
+    }
+    Ok(Edit {
+        hash,
+        person,
+        reset,
+        staged: serde_json::from_value(row.try_get("", "staged")?)
+            .map_err(|_| ApiError::Unavailable)?,
+        pending: row.try_get("", "pending")?,
+    })
+}
+
+/// Save the complete staged set and its optional in-progress proof.
+async fn save(tx: &DatabaseTransaction, edit: &Edit) -> Result<(), ApiError> {
+    sql::exec(
+        tx,
+        "UPDATE credential_update SET staged=$2,pending=$3 WHERE token_hash=$1",
+        vec![
+            edit.hash.clone().into(),
+            json!(edit.staged).into(),
+            edit.pending.clone().into(),
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Return only a safe summary of pending changes for confirmation/cancel interfaces.
+async fn update_status(
+    state: web::Data<AppState>,
+    token: EditToken,
+) -> Result<HttpResponse, ApiError> {
+    let tx = state.db.begin().await?;
+    let edit = edit(&tx, &token.0).await?;
+    let result = json!({"person":edit.person,"unsaved":!edit.staged.add.is_empty() || !edit.staged.remove.is_empty(),"add":edit.staged.add.iter().map(|a| json!({"uuid":a.id,"label":a.label,"kind":a.kind})).collect::<Vec<_>>(),"remove":edit.staged.remove,"pending":edit.pending.is_some()});
+    tx.commit().await?;
+    Ok(HttpResponse::Ok().json(result))
+}
+
+/// Cancel pending credentials without consuming the invitation or changing live data.
+async fn cancel(state: web::Data<AppState>, token: EditToken) -> Result<HttpResponse, ApiError> {
+    let tx = state.db.begin().await?;
+    let edit = edit(&tx, &token.0).await?;
+    sql::exec(
+        &tx,
+        "DELETE FROM credential_update WHERE token_hash=$1",
+        vec![edit.hash.into()],
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(HttpResponse::NoContent().finish())
+}
+
+/// Enforce strength, account-specific patterns and the current group minimum.
+async fn check_password(
+    tx: &DatabaseTransaction,
+    person: Uuid,
+    password: &str,
+) -> Result<(), ApiError> {
+    let policy = groups::effective_policy(tx, person).await?;
+    let length = password.chars().count();
+    if length < policy.password_minimum_length.max(10) as usize || length > 128 {
+        return Err(ApiError::Invalid(
+            "password must meet account minimum, at least 10 and at most 128 characters",
+        ));
+    }
+    let row = sql::one(
+        tx,
+        "SELECT name,display_name,mail FROM person WHERE id=$1",
+        vec![person.into()],
+    )
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    let name: String = row.try_get("", "name")?;
+    let display: String = row.try_get("", "display_name")?;
+    let mail: Value = row.try_get("", "mail")?;
+    let mut inputs = vec![name.as_str(), display.as_str()];
+    if let Some(addresses) = mail.as_array() {
+        inputs.extend(addresses.iter().filter_map(Value::as_str));
+    }
+    if zxcvbn::zxcvbn(password, &inputs).score() < zxcvbn::Score::Three {
+        return Err(ApiError::Invalid(
+            "password is too predictable; use several unrelated words or a generated password",
+        ));
+    }
+    Ok(())
+}
+
+/// MFA enrollment includes a label for the whole password/authenticator credential.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MfaInput {
+    label: String,
+    password: String,
+}
+/// Encrypted server-held MFA data, including one-way recovery code digests.
+#[derive(Serialize, Deserialize)]
+pub struct Mfa {
+    /// Password hash, never plaintext.
+    pub password: security::PasswordHash,
+    /// Character count retained so stricter policy can be checked at commit.
+    pub password_length: usize,
+    /// Recoverable TOTP secret, protected by instance encryption at rest.
+    pub secret: String,
+    /// Single-use recovery-code digests.
+    pub recovery: Vec<String>,
+}
+
+/// Validate device labels independently of authentication identifiers.
+fn label(value: &str) -> Result<(), ApiError> {
+    if value.trim().is_empty() || value.chars().count() > 128 || value.chars().any(char::is_control)
+    {
+        Err(ApiError::Invalid(
+            "credential label must be 1..128 printable characters",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// Construct the exact interoperable TOTP policy used at enrollment and sign-in.
+pub fn totp(secret: &str) -> Result<totp_rs::Totp, ApiError> {
+    let secret = totp_rs::Secret::try_from_base32(secret).map_err(|_| ApiError::Unavailable)?;
+    totp_rs::Builder::new()
+        .with_secret(secret)
+        .with_skew(1)
+        .build()
+        .map_err(|_| ApiError::Unavailable)
+}
+
+/// Stage a password and freshly generated authenticator secret; require proof next.
+async fn mfa_start(
+    state: web::Data<AppState>,
+    token: EditToken,
+    input: web::Json<MfaInput>,
+) -> Result<HttpResponse, ApiError> {
+    label(&input.label)?;
+    let tx = state.db.begin().await?;
+    let mut edit = edit(&tx, &token.0).await?;
+    check_password(&tx, edit.person, &input.password).await?;
+    let secret = totp_rs::Secret::from(security::random::<20>()?).to_base32();
+    let password = security::hash_password(input.password.clone()).await?;
+    let material = state.secrets.seal(
+        "mfa",
+        &Mfa {
+            password,
+            password_length: input.password.chars().count(),
+            secret: secret.clone(),
+            recovery: vec![],
+        },
+    )?;
+    edit.pending = Some(json!({"kind":"mfa","label":input.label,"material":material,"attempts":0}));
+    save(&tx, &edit).await?;
+    let (name, _) = live_person(&tx, edit.person).await?;
+    tx.commit().await?;
+    let mut uri = url::Url::parse("otpauth://totp/DGP").map_err(|_| ApiError::Unavailable)?;
+    uri.set_path(&format!("DGP:{name}"));
+    uri.query_pairs_mut()
+        .append_pair("secret", &secret)
+        .append_pair("issuer", "DGP")
+        .append_pair("algorithm", "SHA1")
+        .append_pair("digits", "6")
+        .append_pair("period", "30");
+    Ok(HttpResponse::Ok().json(json!({"secret":secret,"uri":uri.as_str()})))
+}
+
+/// Proof of the newly staged authenticator.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Code {
+    code: String,
+}
+
+/// Only a demonstrated authenticator can become a committed MFA credential.
+async fn mfa_finish(
+    state: web::Data<AppState>,
+    token: EditToken,
+    input: web::Json<Code>,
+) -> Result<HttpResponse, ApiError> {
+    let tx = state.db.begin().await?;
+    let mut edit = edit(&tx, &token.0).await?;
+    let mut pending = edit
+        .pending
+        .take()
+        .ok_or(ApiError::Invalid("no pending authenticator"))?;
+    if pending["kind"] != "mfa" {
+        return Err(ApiError::Invalid("wrong enrollment step"));
+    }
+    let attempts = pending["attempts"].as_u64().unwrap_or(0);
+    if attempts >= 5 {
+        return Err(ApiError::Forbidden);
+    }
+    let mut mfa: Mfa = state.secrets.open(
+        "mfa",
+        pending["material"].as_str().ok_or(ApiError::Unavailable)?,
+    )?;
+    let Some(step) = totp(&mfa.secret)?.check_current(&input.code) else {
+        pending["attempts"] = json!(attempts + 1);
+        edit.pending = Some(pending);
+        save(&tx, &edit).await?;
+        tx.commit().await?;
+        return Err(ApiError::Unauthorized);
+    };
+    let codes = (0..10)
+        .map(|_| security::token())
+        .collect::<Result<Vec<_>, _>>()?;
+    mfa.recovery = codes
+        .iter()
+        .map(|code| security::token_hash(code))
+        .collect();
+    let id = Uuid::new_v4();
+    edit.staged.add.push(Addition {
+        id,
+        label: pending["label"]
+            .as_str()
+            .ok_or(ApiError::Unavailable)?
+            .into(),
+        kind: "mfa".into(),
+        material: json!(state.secrets.seal("mfa", &mfa)?),
+        webauthn_id: None,
+        last_totp_step: step as i64,
+    });
+    save(&tx, &edit).await?;
+    tx.commit().await?;
+    Ok(HttpResponse::Ok().json(json!({"uuid":id,"recovery_codes":codes,"unsaved":true})))
+}
+
+/// Label for a passkey enrollment ceremony.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PasskeyInput {
+    label: String,
+}
+
+/// Create server-bound WebAuthn registration state with existing IDs excluded.
+async fn passkey_start(
+    state: web::Data<AppState>,
+    token: EditToken,
+    input: web::Json<PasskeyInput>,
+) -> Result<HttpResponse, ApiError> {
+    label(&input.label)?;
+    let tx = state.db.begin().await?;
+    let mut edit = edit(&tx, &token.0).await?;
+    let (name, display) = live_person(&tx, edit.person).await?;
+    let rows = sql::all(&tx, "SELECT material FROM credential WHERE person_id=$1 AND kind='passkey' AND revoked_at IS NULL LIMIT 64", vec![edit.person.into()]).await?;
+    let mut exclude = Vec::new();
+    for row in rows {
+        let key: Passkey = serde_json::from_value(row.try_get("", "material")?)
+            .map_err(|_| ApiError::Unavailable)?;
+        exclude.push(key.cred_id().clone());
+    }
+    for add in &edit.staged.add {
+        if add.kind == "passkey" {
+            let key: Passkey =
+                serde_json::from_value(add.material.clone()).map_err(|_| ApiError::Unavailable)?;
+            exclude.push(key.cred_id().clone());
+        }
+    }
+    let (challenge, registration) = state
+        .webauthn
+        .start_passkey_registration(edit.person, &name, &display, Some(exclude))
+        .map_err(|_| ApiError::Invalid("cannot start passkey enrollment"))?;
+    edit.pending = Some(json!({"kind":"passkey","label":input.label,"registration":registration}));
+    save(&tx, &edit).await?;
+    tx.commit().await?;
+    Ok(HttpResponse::Ok().json(challenge))
+}
+
+/// Verify origin, challenge, user verification and the new key before staging it.
+async fn passkey_finish(
+    state: web::Data<AppState>,
+    token: EditToken,
+    input: web::Json<RegisterPublicKeyCredential>,
+) -> Result<HttpResponse, ApiError> {
+    let tx = state.db.begin().await?;
+    let mut edit = edit(&tx, &token.0).await?;
+    let pending = edit
+        .pending
+        .take()
+        .ok_or(ApiError::Invalid("no pending passkey"))?;
+    if pending["kind"] != "passkey" {
+        return Err(ApiError::Invalid("wrong enrollment step"));
+    }
+    let registration: PasskeyRegistration = serde_json::from_value(pending["registration"].clone())
+        .map_err(|_| ApiError::Unavailable)?;
+    // Consume failed and successful ceremonies alike; a fresh challenge is needed to retry.
+    save(&tx, &edit).await?;
+    let key = match state
+        .webauthn
+        .finish_passkey_registration(&input, &registration)
+    {
+        Ok(key) => key,
+        Err(_) => {
+            tx.commit().await?;
+            return Err(ApiError::Unauthorized);
+        }
+    };
+    let webauthn_id = serde_json::to_string(key.cred_id()).map_err(|_| ApiError::Unavailable)?;
+    if sql::one(
+        &tx,
+        "SELECT id FROM credential WHERE webauthn_id=$1",
+        vec![webauthn_id.clone().into()],
+    )
+    .await?
+    .is_some()
+        || edit
+            .staged
+            .add
+            .iter()
+            .any(|a| a.webauthn_id.as_ref() == Some(&webauthn_id))
+    {
+        return Err(ApiError::Conflict);
+    }
+    let id = Uuid::new_v4();
+    edit.staged.add.push(Addition {
+        id,
+        label: pending["label"]
+            .as_str()
+            .ok_or(ApiError::Unavailable)?
+            .into(),
+        kind: "passkey".into(),
+        material: json!(key),
+        webauthn_id: Some(webauthn_id),
+        last_totp_step: -1,
+    });
+    save(&tx, &edit).await?;
+    tx.commit().await?;
+    Ok(HttpResponse::Ok().json(json!({"uuid":id,"unsaved":true})))
+}
+
+/// Stage a removal by stable credential UUID.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Remove {
+    credential: Uuid,
+}
+
+/// Removal is deferred until commit, including immediate dependent-session revocation.
+async fn remove(
+    state: web::Data<AppState>,
+    token: EditToken,
+    input: web::Json<Remove>,
+) -> Result<HttpResponse, ApiError> {
+    let tx = state.db.begin().await?;
+    let mut edit = edit(&tx, &token.0).await?;
+    if let Some(index) = edit
+        .staged
+        .add
+        .iter()
+        .position(|a| a.id == input.credential)
+    {
+        edit.staged.add.remove(index);
+    } else {
+        sql::one(
+            &tx,
+            "SELECT id FROM credential WHERE id=$1 AND person_id=$2 AND revoked_at IS NULL",
+            vec![input.credential.into(), edit.person.into()],
+        )
+        .await?
+        .ok_or(ApiError::NotFound)?;
+        if !edit.staged.remove.contains(&input.credential) {
+            edit.staged.remove.push(input.credential);
+        }
+    }
+    save(&tx, &edit).await?;
+    tx.commit().await?;
+    Ok(HttpResponse::Ok().json(json!({"unsaved":true})))
+}
+
+/// Atomically activate a complete edit and destroy its invitation and all sibling edits.
+async fn commit(state: web::Data<AppState>, token: EditToken) -> Result<HttpResponse, ApiError> {
+    let tx = state.db.begin().await?;
+    let edit = edit(&tx, &token.0).await?;
+    if edit.pending.is_some() {
+        return Err(ApiError::Invalid(
+            "finish or cancel the pending credential before committing",
+        ));
+    }
+    let policy = groups::effective_policy(&tx, edit.person).await?;
+    let rows = sql::all(
+        &tx,
+        "SELECT id,kind FROM credential WHERE person_id=$1 AND revoked_at IS NULL LIMIT 65",
+        vec![edit.person.into()],
+    )
+    .await?;
+    let mut kinds = Vec::new();
+    for row in rows {
+        let id: Uuid = row.try_get("", "id")?;
+        if !edit.staged.remove.contains(&id) {
+            kinds.push(row.try_get::<String>("", "kind")?);
+        }
+    }
+    kinds.extend(edit.staged.add.iter().map(|a| a.kind.clone()));
+    if kinds.is_empty()
+        || kinds.len() > 64
+        || !kinds.iter().any(|kind| {
+            crate::auth::credential_class(kind)
+                .is_ok_and(|class| class >= policy.credential_type_minimum)
+        })
+    {
+        return Err(ApiError::Invalid(
+            "at least one credential must satisfy the current account policy; maximum 64 credentials",
+        ));
+    }
+    for id in &edit.staged.remove {
+        sql::exec(
+            &tx,
+            "UPDATE credential SET revoked_at=now() WHERE id=$1 AND person_id=$2",
+            vec![(*id).into(), edit.person.into()],
+        )
+        .await?;
+        event(&tx, edit.person, Some(*id), "credential.revoked").await?;
+    }
+    for addition in &edit.staged.add {
+        if addition.kind == "mfa" {
+            let mfa: Mfa = state.secrets.open(
+                "mfa",
+                addition.material.as_str().ok_or(ApiError::Unavailable)?,
+            )?;
+            if mfa.password_length < policy.password_minimum_length.max(10) as usize {
+                return Err(ApiError::Invalid(
+                    "password no longer meets the current account policy",
+                ));
+            }
+        }
+        sql::exec(&tx, "INSERT INTO credential(id,person_id,label,kind,material,webauthn_id,last_totp_step) VALUES($1,$2,$3,$4,$5,$6,$7)", vec![addition.id.into(),edit.person.into(),addition.label.clone().into(),addition.kind.clone().into(),addition.material.clone().into(),addition.webauthn_id.clone().into(),addition.last_totp_step.into()]).await?;
+        event(&tx, edit.person, Some(addition.id), "credential.enrolled").await?;
+    }
+    if let Some(hash) = edit.reset {
+        sql::exec(
+            &tx,
+            "UPDATE credential_reset SET consumed_at=now() WHERE token_hash=$1",
+            vec![hash.clone().into()],
+        )
+        .await?;
+        sql::exec(
+            &tx,
+            "DELETE FROM credential_update WHERE reset_hash=$1",
+            vec![hash.into()],
+        )
+        .await?;
+    } else {
+        sql::exec(
+            &tx,
+            "DELETE FROM credential_update WHERE token_hash=$1",
+            vec![edit.hash.into()],
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(HttpResponse::Ok().json(json!({"committed":true})))
+}
+
+/// Explicit support action; has the same privileged-target protection as reset.
+async fn softlock_reset(
+    actor: Operator,
+    state: web::Data<AppState>,
+    id: web::Path<Uuid>,
+) -> Result<HttpResponse, ApiError> {
+    let tx = state.db.begin().await?;
+    groups::lock_graph(&tx).await?;
+    actor.credential_write(&tx, *id, false).await?;
+    sql::exec(
+        &tx,
+        "UPDATE credential SET failures=0,locked_until=NULL WHERE person_id=$1",
+        vec![(*id).into()],
+    )
+    .await?;
+    event(&tx, *id, None, "credential.softlock_reset").await?;
+    tx.commit().await?;
+    Ok(HttpResponse::NoContent().finish())
+}

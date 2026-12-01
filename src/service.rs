@@ -1,6 +1,7 @@
 //! Directory transactions with row locking, revisions, and atomic audit events.
 
 use crate::{
+    auth::Operator,
     domain::PersonInput,
     entity::{audit, person},
     error::ApiError,
@@ -17,11 +18,12 @@ async fn record(
     tx: &DatabaseTransaction,
     model: &person::Model,
     action: &str,
+    actor: &str,
 ) -> Result<(), ApiError> {
     audit::ActiveModel {
         id: Set(Uuid::new_v4()),
         person_id: Set(model.id),
-        actor: Set("bootstrap".into()),
+        actor: Set(actor.into()),
         action: Set(action.into()),
         revision: Set(model.revision),
         occurred_at: Set(model.updated_at),
@@ -34,11 +36,19 @@ async fn record(
 /// Create a person and its audit event in one transaction.
 pub async fn create(
     db: &DatabaseConnection,
+    actor: &Operator,
     input: PersonInput,
 ) -> Result<person::Model, ApiError> {
     let input = input.validate()?;
     let now = Utc::now();
     let tx = db.begin().await?;
+    crate::groups::lock_graph(&tx).await?;
+    let access = actor.access(&tx).await?;
+    if !access.writable
+        || (!access.has("idm_people_admins") && !access.has("idm_people_on_boarding"))
+    {
+        return Err(ApiError::Forbidden);
+    }
     let person = person::ActiveModel {
         id: Set(Uuid::new_v4()),
         name: Set(input.name),
@@ -55,7 +65,7 @@ pub async fn create(
     }
     .insert(&tx)
     .await?;
-    record(&tx, &person, "create").await?;
+    record(&tx, &person, "create", &access.actor()).await?;
     tx.commit().await?;
     Ok(person)
 }
@@ -84,13 +94,44 @@ async fn locked(
 /// Replace editable attributes while preserving identity, creation time, and history.
 pub async fn update(
     db: &DatabaseConnection,
+    actor: &Operator,
     id: Uuid,
     revision: i64,
     input: PersonInput,
 ) -> Result<person::Model, ApiError> {
     let input = input.validate()?;
     let tx = db.begin().await?;
+    crate::groups::lock_graph(&tx).await?;
     let current = locked(&tx, id, revision, false).await?;
+    let access = actor.access(&tx).await?;
+    if !access.writable {
+        return Err(ApiError::Forbidden);
+    }
+    if !access.has("idm_people_admins") {
+        let same_identity = current.name == input.name
+            && current.display_name == input.display_name
+            && current.legal_name == input.legal_name;
+        let same_mail = current.mail == serde_json::json!(input.mail);
+        let same_validity =
+            current.valid_from == input.valid_from && current.expires_at == input.expires_at;
+        if access.person == Some(id) {
+            if !same_validity
+                || ((current.name != input.name || current.legal_name != input.legal_name)
+                    && !access.has("idm_people_self_name_write"))
+                || (!same_mail && !access.has("idm_people_self_mail_write"))
+            {
+                return Err(ApiError::Forbidden);
+            }
+        } else {
+            let high = crate::groups::memberships(&tx, id)
+                .await?
+                .iter()
+                .any(|g| g.name == "idm_high_privilege");
+            if high || !access.has("idm_service_desk") || !same_identity || !same_mail {
+                return Err(ApiError::Forbidden);
+            }
+        }
+    }
     let mut history = current.name_history.clone();
     if current.name != input.name {
         history
@@ -109,7 +150,7 @@ pub async fn update(
     model.revision = Set(revision.checked_add(1).ok_or(ApiError::Conflict)?);
     model.updated_at = Set(Utc::now());
     let model = model.update(&tx).await?;
-    record(&tx, &model, "update").await?;
+    record(&tx, &model, "update", &access.actor()).await?;
     tx.commit().await?;
     Ok(model)
 }
@@ -117,11 +158,19 @@ pub async fn update(
 /// Move an entry into or out of the recycle bin without discarding its attributes.
 pub async fn recycle(
     db: &DatabaseConnection,
+    actor: &Operator,
     id: Uuid,
     revision: i64,
     revive: bool,
 ) -> Result<person::Model, ApiError> {
     let tx = db.begin().await?;
+    crate::groups::lock_graph(&tx).await?;
+    let access = actor.access(&tx).await?;
+    access.write(if revive {
+        "idm_recycle_bin_admins"
+    } else {
+        "idm_people_admins"
+    })?;
     let current = locked(&tx, id, revision, revive).await?;
     let mut model: person::ActiveModel = current.into();
     let now = Utc::now();
@@ -129,7 +178,13 @@ pub async fn recycle(
     model.updated_at = Set(now);
     model.revision = Set(revision.checked_add(1).ok_or(ApiError::Conflict)?);
     let model = model.update(&tx).await?;
-    record(&tx, &model, if revive { "revive" } else { "recycle" }).await?;
+    record(
+        &tx,
+        &model,
+        if revive { "revive" } else { "recycle" },
+        &access.actor(),
+    )
+    .await?;
     tx.commit().await?;
     Ok(model)
 }

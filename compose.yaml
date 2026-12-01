@@ -7,6 +7,7 @@ x-application: &application
     additional_contexts:
       tunnelbana: ../tunnelbana
   environment:
+    DGP_ORIGIN: ${DGP_ORIGIN:-https://localhost:8443}
     DGP_DB_HOST: db
     DGP_DB_PASSWORD_FILE: /run/dgp/db-password
     DGP_DB_CA_FILE: /run/dgp/ca.crt

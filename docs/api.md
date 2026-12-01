@@ -1,5 +1,31 @@
 # Directory API v1
 
+## Groups and policy
+
+`POST /api/v1/groups` accepts `name`, optional `description`, ordered `mail`, and
+optional `entry_managed_by` UUID. GET `/groups` paginates by UUID (`limit` 1-100,
+`after` cursor). GET/PUT/DELETE `/groups/{uuid}` read, replace ordinary attributes,
+or remove a custom group from the live graph. Mutations require `?revision=N`.
+Built-in group names and identities cannot be renamed or deleted.
+
+GET `/groups/{uuid}/members` returns paginated direct member references without
+PII. PUT replaces the complete direct set with `{"members":["uuid", ...]}`;
+duplicate, missing, self and cycle-producing members are rejected atomically.
+At most 512 direct entries may be set per operation. The two automatic groups
+cannot be edited manually. Nested membership is resolved transitively through
+GET `/entries/{uuid}/memberof`, including automatic live-person membership.
+Accounts and groups share the same unique name namespace.
+
+PUT `/groups/{uuid}/manager` takes `{"entry_managed_by":"uuid-or-null"}`.
+Ordinary PUTs cannot change delegation. PUT `/groups/{uuid}/policy` replaces the
+explicit policy; DELETE removes it. GET `/entries/{uuid}/policy` shows effective
+settings composed from all ancestors. Policy field names are snake_case versions
+of feature 05's settings. Omitted settings on ordinary groups do not override
+other groups. The automatic people-policy group supplies platform defaults;
+allowlists intersect, credential strength and password floors increase, and
+session, write, and search limits decrease. These routes currently retain the
+bootstrap authentication boundary while named-principal authorization is added.
+
 This preview API is operator-only. Every `/api/v1` route requires
 `Authorization: Bearer <bootstrap-token>`, including reads and recycle inspection.
 It exposes personal data only to that operator. There is no anonymous directory
@@ -83,3 +109,87 @@ characters. `%` and `_` are literal characters, not wildcard operators. Results
 are ordered by UUID. Repeat the same query with `after=next` until `next` is null.
 Pagination is not a snapshot of concurrent writes. The recycle collection uses
 the same contract and returns only deleted people.
+
+## Named authentication and credential enrollment
+
+`DGP_ORIGIN` is the exact externally used HTTPS origin (default: the configured
+Tunnelbana base URL). It is also the WebAuthn relying party. All directory endpoints
+accept a domain-signed session bearer token or the Secure HttpOnly session cookie.
+New sessions are read-only. Current roles and account policy are checked on every
+request and again inside each mutation transaction. Ordinary named readers see
+public directory attributes; legal names/history require self or `idm_people_pii_read`,
+and mail additionally permits the mail-reader roles. Search output obeys account limits.
+
+`POST /api/v1/auth/start` accepts `name`, optional credential UUID, and `reauth`
+(default false). It returns `step`: `choose` with safe credential metadata, `totp`,
+or `passkey` with a browser WebAuthn request. The client must retain the Secure
+`__Host-dgp-login` cookie throughout the exchange.
+
+- `POST /auth/totp`: `{"code":"..."}` consumes a TOTP step or recovery code.
+- `POST /auth/password`: `{"password":"..."}` is accepted only after that proof.
+- `POST /auth/passkey`: browser PublicKeyCredential assertion JSON.
+- Successful initial authentication returns `session`, `token`, `expires_at`, and
+  `writable:false`, and sets `__Host-dgp-session`. Reauthentication requires the
+  original session and credential and returns a bounded write window.
+- `GET /auth/session` reports the current subject, credential, roles and policy.
+- `POST /auth/logout` revokes the current session, even when read-only.
+- `GET /persons/{uuid}/sessions` lists safe session metadata for self/people admin.
+- `DELETE /persons/{uuid}/sessions/{session}` revokes an authorized target session.
+- `POST /system/revoke-sessions` advances the domain epoch (`domain_admins`, elevated).
+
+Credential management:
+
+1. An elevated authorized operator calls `POST /persons/{uuid}/credential-reset`
+   with `{}` or `{"ttl":3600}` (1..86400 seconds). The returned secret is shown once.
+2. The recipient calls `POST /credential-updates` with `{"reset_token":"..."}`.
+   Alternatively, an elevated self/administrator calls
+   `POST /persons/{uuid}/credential-updates` directly.
+3. Retain the returned edit token in memory and send it as
+   `X-DGP-Credential-Update` for `/credential-updates/current` and its subroutes.
+   `GET` reports pending metadata, `DELETE` cancels.
+4. For MFA, `POST .../mfa/start` with `label,password`, then `POST .../mfa/finish`
+   with `code`. Save the ten returned recovery codes before leaving the page.
+   For passkeys, `POST .../passkey/start` with `label`, then `POST .../passkey/finish`
+   with the browser registration response.
+5. `POST .../remove` with a `credential` UUID stages removal. `POST .../commit`
+   activates all changes atomically and consumes the invitation. At least one
+   remaining credential must satisfy the current account policy.
+
+`GET /persons/{uuid}/credentials` returns safe enrolled metadata.
+`POST /persons/{uuid}/softlock-reset` clears credential-local delays for an authorized
+support operator. Helpers cannot reset high-privilege accounts.
+
+`POST /bootstrap/complete` permanently disables the bootstrap bearer through the API,
+after named people/platform administrators have enrolled. Retain working named
+administrator credentials before invoking it.
+
+## Service identities and machine tokens
+
+`/api/v1/service-accounts` supports the same bounded list, create, get, optimistic
+PUT and DELETE pattern as people. Creation requires `name`, `display_name`, and
+`entry_managed_by`; optional `mail`, `valid_from`, and `expires_at` share person
+validation. Owners may be accounts or groups. Ordinary PUT cannot change ownership;
+use `PUT /service-accounts/{uuid}/manager?revision=N`. A high-privilege service's
+manager can only be changed by an access-control administrator.
+
+Only a live entry manager can use `/service-accounts/{uuid}/tokens`:
+
+- `GET`: safe token metadata, never token values.
+- `POST`: `label`, optional `expires_at`, `readwrite:false`, `compact:false`.
+  Returns a signed token once. Both token formats fit within 120 characters.
+- `DELETE /tokens/{token_uuid}`: revoke a single consumer's token.
+
+Token use requires a live service, current validity, unexpired/unrevoked token and
+current signing epoch. Effective capabilities are the intersection of the issued
+role set and current memberships. Read-only tokens cannot elevate themselves.
+Provisioning/break-glass actors cannot mint machine tokens. Service accounts cannot
+use the person enrollment or interactive authentication endpoints.
+
+## Discovery and clients
+
+`GET /openapi.json` publishes the machine-readable OpenAPI 3.1 contract. `/docs`
+serves a pinned, self-hosted Swagger UI with remote validators and persistent
+credential storage disabled. Authenticated `GET /api/v1/schema` describes supported
+entry input attributes. The Python client and `dgpctl` in `client/` support verified
+TLS, named instance configuration, private session caches, login/reauth/logout,
+structured directory operations, graph output and advanced raw JSON requests.

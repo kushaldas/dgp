@@ -5,29 +5,52 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
   <title>DGP | Identity directory</title>
-  <style>
-    body { margin: 0; background: #fff; color: #20252b; font: 17px/1.6 system-ui, sans-serif; }
-    main { max-width: 680px; margin: 10vh auto; padding: 24px; }
-    header { border-bottom: 1px solid #dfe3e7; padding-bottom: 18px; margin-bottom: 40px; }
-    header strong { font-size: 22px; letter-spacing: .06em; }
-    header span { margin-left: 18px; color: #59636d; }
-    h1 { font-size: clamp(28px, 5vw, 38px); line-height: 1.2; font-weight: 600; }
-    h2 { font-size: 19px; margin-top: 32px; }
-    p { max-width: 60ch; }
-    a { color: #1558a6; text-underline-offset: 3px; }
-    a:focus-visible { outline: 3px solid #1558a6; outline-offset: 4px; }
-    footer { border-top: 1px solid #dfe3e7; margin-top: 48px; padding-top: 18px; color: #59636d; font-size: 14px; }
-  </style>
+  <link rel="stylesheet" href="/ui/style.css">
+  <script src="/ui/app.js" defer></script>
 </head>
 <body>
+  <header class="top"><a class="brand" href="/ui">DGP</a><span>Identity directory</span><nav id="navigation" aria-label="Account" hidden><button data-view="profile">Profile</button><button data-view="credentials">Credentials</button><button data-view="sessions">Sessions</button><button id="logout">Sign out</button></nav></header>
   <main>
-    <header><strong>DGP</strong><span>Identity directory</span></header>
-    <h1>A place for your identities.</h1>
-    <p>DGP keeps account details, name history, and account validity together in one directory.</p>
-    <h2>Getting started</h2>
-    <p>This initial version supports account administration through the protected API. User sign-in and self-service are still being built.</p>
-    <p><a href="/status">Check service status</a></p>
-    <footer>DGP &middot; Development preview</footer>
+    <div id="notice" role="status" aria-live="polite"></div>
+    <div id="error" role="alert" hidden></div>
+    <section id="signin" class="narrow">
+      <p class="eyebrow">YOUR ACCOUNT</p><h1>A place for your identities.</h1>
+      <p>Sign in to look after your profile, credentials and active sessions.</p>
+      <form id="login-form">
+        <label for="username">Account name</label><input id="username" name="username" autocomplete="username" required maxlength="64">
+        <div id="credential-choice" hidden><label for="credential-select">Credential</label><select id="credential-select"></select></div>
+        <div id="otp-step" hidden><label for="login-code">Authenticator or recovery code</label><input id="login-code" name="code" autocomplete="one-time-code"></div>
+        <div id="password-step" hidden><label for="login-password">Password</label><input id="login-password" type="password" autocomplete="current-password" maxlength="128"></div>
+        <button type="submit" id="login-submit" class="primary">Continue</button>
+      </form>
+      <p><a href="/ui/reset">Use an enrollment or recovery link</a></p>
+    </section>
+    <section id="account" hidden>
+      <div class="page-heading"><div><p class="eyebrow">YOUR ACCOUNT</p><h1 id="account-title">Profile</h1></div><div><span id="privilege">Read-only session</span> <button id="elevate">Enable changes</button></div></div>
+      <section id="profile-view"><form id="profile-form" class="narrow">
+        <label for="profile-name">Account name</label><input id="profile-name" required maxlength="64">
+        <label for="display-name">Display name</label><input id="display-name" required maxlength="256">
+        <label for="legal-name">Legal name</label><input id="legal-name" maxlength="256">
+        <label for="mail">Email addresses</label><textarea id="mail" rows="3" aria-describedby="mail-hint"></textarea><small id="mail-hint">One address per line. The first is your primary address.</small>
+        <button type="submit" class="primary" id="profile-save">Save profile</button>
+      </form></section>
+      <section id="credentials-view" hidden><p>Keep a spare passkey and store recovery codes somewhere safe.</p><div id="credential-list"></div><button id="edit-credentials" class="primary">Manage credentials</button></section>
+      <section id="sessions-view" hidden><p>Review the sessions connected to your account.</p><div id="session-list"></div></section>
+    </section>
+    <section id="reset" class="narrow" hidden>
+      <p class="eyebrow">ACCOUNT ACCESS</p><h1>Enroll your credentials</h1><p>Enter the token from your enrollment or recovery link.</p>
+      <form id="reset-form"><label for="reset-token">Enrollment token</label><input id="reset-token" type="password" autocomplete="off" required><button class="primary">Continue</button></form>
+    </section>
+    <section id="editor" hidden>
+      <p class="eyebrow">CREDENTIALS</p><h1>Manage your credentials</h1><p id="edit-state">Changes are saved only when you commit them.</p>
+      <div class="columns">
+        <section><h2>Add a passkey</h2><p>Use your device or a hardware security key.</p><form id="passkey-form"><label for="passkey-label">Passkey label</label><input id="passkey-label" required maxlength="128" placeholder="My laptop"><button class="primary">Enroll passkey</button></form></section>
+        <section><h2>Password and authenticator</h2><form id="mfa-form"><label for="mfa-label">Credential label</label><input id="mfa-label" required maxlength="128" placeholder="Phone authenticator"><label for="new-password">New password</label><input id="new-password" type="password" autocomplete="new-password" minlength="10" maxlength="128" required aria-describedby="password-hint"><small id="password-hint">Use several unrelated words or a generated password. At least 10 characters; your account may require more.</small><button>Set up authenticator</button></form><div id="totp-setup" hidden><p>Add this secret to your authenticator app:</p><code id="totp-secret"></code><p><a id="totp-uri">Open authenticator app</a></p><form id="totp-proof"><label for="enroll-code">Authenticator code</label><input id="enroll-code" inputmode="numeric" autocomplete="one-time-code" required><button>Verify authenticator</button></form></div></section>
+      </div>
+      <section id="recovery-codes" hidden><h2>Save your recovery codes</h2><p>Each code can be used once with your password. These codes are shown only now.</p><pre id="recovery-values"></pre></section>
+      <h2>Pending changes</h2><div id="pending-list"></div><div class="actions"><button id="commit" class="primary">Commit changes</button><button id="cancel-edit">Cancel changes</button></div>
+    </section>
   </main>
+  <footer><span>DGP</span><a href="/status">Check service status</a></footer>
 </body>
 </html>

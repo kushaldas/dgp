@@ -197,11 +197,11 @@ def test_body_limit(api):
     assert len(response.body()) < 200
 
 
-def test_database_constraints_and_tls(db):
+def test_database_constraints_and_tls(db, migration_count):
     """Acceptance uses PostgreSQL 18 and all network database clients use TLS."""
     assert db.execute("SHOW server_version_num").fetchone()[0].startswith("18")
     assert db.execute("SELECT bool_and(ssl) FROM pg_stat_ssl JOIN pg_stat_activity USING(pid) WHERE datname = 'dgp' AND client_addr IS NOT NULL").fetchone()[0]
-    assert db.execute("SELECT count(*) FROM seaql_migrations").fetchone()[0] == 1
+    assert db.execute("SELECT count(*) FROM seaql_migrations").fetchone()[0] == migration_count
 
 
 def test_database_rejects_plaintext():

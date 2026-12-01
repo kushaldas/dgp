@@ -7,4 +7,6 @@ RUN uv sync --locked \
     && apt-get update && apt-get install -y --no-install-recommends libnss3-tools \
     && rm -rf /var/lib/apt/lists/*
 COPY tests/ ./tests/
+COPY client/ ./client/
+COPY migrations/ ./migrations/
 ENTRYPOINT ["sh", "/tests/tests/entrypoint.sh"]

@@ -31,7 +31,32 @@ async fn run() -> anyhow::Result<()> {
         return Ok(());
     }
     config::require_current_schema(&db).await?;
-    let state = web::Data::new(api::AppState { db, token });
+    let origin = std::env::var("DGP_ORIGIN").unwrap_or_else(|_| config.base_url.clone());
+    let origin_url = url::Url::parse(&origin)?;
+    anyhow::ensure!(
+        origin_url.scheme() == "https"
+            && origin_url.path() == "/"
+            && origin_url.query().is_none()
+            && origin_url.fragment().is_none(),
+        "DGP_ORIGIN must be an HTTPS origin"
+    );
+    let webauthn = webauthn_rs::WebauthnBuilder::new(
+        origin_url
+            .host_str()
+            .ok_or_else(|| anyhow::anyhow!("origin host required"))?,
+        &origin_url,
+    )?
+    .rp_name("DGP")
+    .build()?;
+    let secrets =
+        dgp::security::Secrets::new(&std::fs::read(std::env::var("DGP_STATE_KEY_FILE")?)?)?;
+    let state = web::Data::new(api::AppState {
+        db,
+        token,
+        secrets,
+        origin,
+        webauthn,
+    });
     ServerBuilder::new()
         .configure_routes(move |routes| {
             routes.app_data(state.clone());

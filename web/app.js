@@ -1,0 +1,117 @@
+/* DGP portal: bearer secrets stay in Secure HttpOnly cookies; edit tokens stay in memory. */
+'use strict';
+const $ = id => document.getElementById(id);
+let session = null, profile = null, editToken = null, dirty = false, loginStep = 'name', reauth = false;
+const api = async (path, method = 'GET', body, editing = false) => {
+  const headers = { 'Content-Type': 'application/json' };
+  if (editing) headers['X-DGP-Credential-Update'] = editToken;
+  const response = await fetch('/api/v1' + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'same-origin', cache: 'no-store' });
+  if (!response.ok) { const result = await response.json().catch(() => ({})); throw new Error(result.error || 'The request could not be completed.'); }
+  return response.status === 204 ? null : response.json();
+};
+const inform = text => { $('notice').textContent = text; $('error').hidden = true; };
+const action = fn => async event => {
+  event?.preventDefault(); $('error').hidden = true;
+  const button = event?.submitter || (event?.currentTarget?.tagName === 'BUTTON' ? event.currentTarget : null);
+  if (button) button.disabled = true;
+  try { await fn(event); } catch (error) { if (event?.currentTarget?.id === 'login-form') { loginStep = 'name'; $('username').disabled = false; $('otp-step').hidden = true; $('password-step').hidden = true; $('login-password').value = ''; $('login-code').value = ''; $('login-submit').textContent = 'Continue'; } $('error').textContent = error.message; $('error').hidden = false; }
+  finally { if (button) button.disabled = false; }
+};
+function show(name) { for (const id of ['signin', 'account', 'reset', 'editor']) $(id).hidden = id !== name; }
+function row(title, detail, buttonText, callback) {
+  const wrapper = document.createElement('div'); wrapper.className = 'row';
+  const text = document.createElement('div'), label = document.createElement('strong'), sub = document.createElement('small');
+  label.textContent = title; sub.textContent = detail; text.append(label, sub); wrapper.append(text);
+  if (buttonText) { const button = document.createElement('button'); button.textContent = buttonText; button.onclick = action(callback); wrapper.append(button); }
+  return wrapper;
+}
+function bytes(value) { return Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)); }
+function encoded(value) { return btoa(String.fromCharCode(...new Uint8Array(value))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+async function registerPasskey(challenge) {
+  const options = challenge.publicKey;
+  options.challenge = bytes(options.challenge); options.user.id = bytes(options.user.id);
+  if (options.excludeCredentials) options.excludeCredentials.forEach(c => c.id = bytes(c.id));
+  const credential = await navigator.credentials.create({ publicKey: options });
+  return { id: credential.id, rawId: encoded(credential.rawId), type: credential.type, response: { attestationObject: encoded(credential.response.attestationObject), clientDataJSON: encoded(credential.response.clientDataJSON), transports: credential.response.getTransports?.() || [] }, extensions: credential.getClientExtensionResults() };
+}
+async function authenticatePasskey(challenge) {
+  const options = challenge.publicKey; options.challenge = bytes(options.challenge);
+  if (options.allowCredentials) options.allowCredentials.forEach(c => c.id = bytes(c.id));
+  const credential = await navigator.credentials.get({ publicKey: options });
+  return { id: credential.id, rawId: encoded(credential.rawId), type: credential.type, response: { authenticatorData: encoded(credential.response.authenticatorData), clientDataJSON: encoded(credential.response.clientDataJSON), signature: encoded(credential.response.signature), userHandle: credential.response.userHandle ? encoded(credential.response.userHandle) : null }, extensions: credential.getClientExtensionResults() };
+}
+async function signedIn() {
+  session = await api('/auth/session');
+  history.replaceState(null, '', '/ui');
+  if (!session.person) throw new Error('Use a named account to access the portal.');
+  profile = await api('/persons/' + session.person);
+  $('navigation').hidden = false; reauth = false; loginStep = 'name';
+  $('login-password').value = ''; $('login-code').value = '';
+  $('otp-step').hidden = true; $('password-step').hidden = true; $('credential-choice').hidden = true;
+  $('username').disabled = false; $('login-submit').textContent = 'Continue';
+  $('privilege').textContent = session.writable ? 'Changes enabled' : 'Read-only session';
+  $('elevate').hidden = session.writable;
+  await view('profile');
+}
+async function view(name) {
+  show('account');
+  for (const section of ['profile', 'credentials', 'sessions']) $(section + '-view').hidden = section !== name;
+  $('account-title').textContent = name[0].toUpperCase() + name.slice(1);
+  if (name === 'profile') {
+    $('profile-name').value = profile.name; $('display-name').value = profile.display_name; $('legal-name').value = profile.legal_name || ''; $('mail').value = (profile.mail || []).join('\n');
+    const names = session.roles.includes('idm_people_self_name_write') || session.roles.includes('idm_people_admins');
+    const mail = session.roles.includes('idm_people_self_mail_write') || session.roles.includes('idm_people_admins');
+    for (const id of ['profile-name', 'legal-name']) $(id).disabled = !session.writable || !names;
+    $('display-name').disabled = !session.writable; $('mail').disabled = !session.writable || !mail; $('profile-save').disabled = !session.writable;
+  } else if (name === 'credentials') {
+    const credentials = await api('/persons/' + session.person + '/credentials'); $('credential-list').replaceChildren();
+    for (const credential of credentials) $('credential-list').append(row(credential.label, credential.kind + (credential.uuid === session.credential ? ' · This session' : ''), null));
+    $('edit-credentials').disabled = !session.writable;
+  } else {
+    const sessions = await api('/persons/' + session.person + '/sessions'); $('session-list').replaceChildren();
+    for (const item of sessions.filter(s => !s.revoked_at)) $('session-list').append(row(item.uuid === session.session ? 'This session' : 'Account session', 'Expires ' + new Date(item.expires_at).toLocaleString(), session.writable ? 'Revoke' : null, async () => { await api('/persons/' + session.person + '/sessions/' + item.uuid, 'DELETE'); if (item.uuid === session.session) location.assign('/ui'); else await view('sessions'); }));
+  }
+}
+$('login-form').onsubmit = action(async () => {
+  let result;
+  if (loginStep === 'totp') { result = await api('/auth/totp', 'POST', { code: $('login-code').value.trim() }); $('login-code').value = ''; }
+  else if (loginStep === 'password') { await api('/auth/password', 'POST', { password: $('login-password').value }); await signedIn(); return; }
+  else { result = await api('/auth/start', 'POST', { name: $('username').value, credential: loginStep === 'choose' ? $('credential-select').value : null, reauth }); }
+  loginStep = result.step;
+  if (loginStep === 'choose') { $('credential-select').replaceChildren(...result.credentials.map(c => new Option(c.label + ' (' + c.kind + ')', c.uuid))); $('credential-choice').hidden = false; }
+  if (loginStep === 'totp') { $('username').disabled = true; $('credential-choice').hidden = true; $('otp-step').hidden = false; $('login-code').focus(); }
+  if (loginStep === 'password') { $('otp-step').hidden = true; $('password-step').hidden = false; $('login-password').focus(); $('login-submit').textContent = reauth ? 'Enable changes' : 'Sign in'; }
+  if (loginStep === 'passkey') { await api('/auth/passkey', 'POST', await authenticatePasskey(result.challenge)); await signedIn(); }
+});
+$('elevate').onclick = action(async () => { reauth = true; loginStep = 'name'; show('signin'); $('username').value = profile.name; inform('Authenticate again with the same credential to enable changes.'); });
+$('logout').onclick = action(async () => { await api('/auth/logout', 'POST'); location.assign('/ui'); });
+document.querySelectorAll('[data-view]').forEach(button => button.onclick = action(() => view(button.dataset.view)));
+$('profile-form').onsubmit = action(async () => {
+  profile = await api('/persons/' + profile.uuid + '?revision=' + profile.revision, 'PUT', { name: $('profile-name').value, display_name: $('display-name').value, legal_name: $('legal-name').value || null, mail: $('mail').value.split('\n').map(s => s.trim()).filter(Boolean), valid_from: profile.valid_from, expires_at: profile.expires_at });
+  inform('Profile saved.');
+});
+async function editor(token) { editToken = token; dirty = false; show('editor'); await refreshEdits(); }
+async function refreshEdits() {
+  const state = await api('/credential-updates/current', 'GET', undefined, true); dirty = state.unsaved || state.pending;
+  $('edit-state').textContent = dirty ? 'You have unsaved changes. Commit them when you are ready.' : 'Changes are saved only when you commit them.';
+  $('pending-list').replaceChildren();
+  for (const addition of state.add) $('pending-list').append(row('Add ' + addition.label, addition.kind, 'Undo', async () => { await api('/credential-updates/current/remove', 'POST', { credential: addition.uuid }, true); await refreshEdits(); }));
+  for (const removal of state.remove) $('pending-list').append(row('Remove credential', removal));
+  $('commit').disabled = !state.unsaved || state.pending;
+}
+$('reset-form').onsubmit = action(async () => { const result = await api('/credential-updates', 'POST', { reset_token: $('reset-token').value.trim() }); $('reset-token').value = ''; await editor(result.token); });
+$('edit-credentials').onclick = action(async () => {
+  const result = await api('/persons/' + session.person + '/credential-updates', 'POST'); await editor(result.token);
+  const existing = await api('/persons/' + session.person + '/credentials');
+  for (const item of existing) $('pending-list').append(row(item.label, item.kind, 'Remove', async () => { await api('/credential-updates/current/remove', 'POST', { credential: item.uuid }, true); await refreshEdits(); }));
+});
+$('passkey-form').onsubmit = action(async () => { const challenge = await api('/credential-updates/current/passkey/start', 'POST', { label: $('passkey-label').value }, true); dirty = true; const response = await registerPasskey(challenge); await api('/credential-updates/current/passkey/finish', 'POST', response, true); await refreshEdits(); });
+$('mfa-form').onsubmit = action(async () => { const result = await api('/credential-updates/current/mfa/start', 'POST', { label: $('mfa-label').value, password: $('new-password').value }, true); $('new-password').value = ''; $('totp-secret').textContent = result.secret; $('totp-uri').href = result.uri; $('totp-setup').hidden = false; await refreshEdits(); });
+$('totp-proof').onsubmit = action(async () => { const result = await api('/credential-updates/current/mfa/finish', 'POST', { code: $('enroll-code').value.trim() }, true); $('enroll-code').value = ''; $('totp-setup').hidden = true; $('totp-secret').textContent = ''; $('totp-uri').removeAttribute('href'); $('recovery-values').textContent = result.recovery_codes.join('\n'); $('recovery-codes').hidden = false; await refreshEdits(); });
+$('commit').onclick = action(async () => { await api('/credential-updates/current/commit', 'POST', undefined, true); dirty = false; editToken = null; $('recovery-values').textContent = ''; $('recovery-codes').hidden = true; if (session) await signedIn(); else show('signin'); inform('Credentials saved. You can now sign in.'); });
+$('cancel-edit').onclick = action(async () => { await api('/credential-updates/current', 'DELETE', undefined, true); dirty = false; editToken = null; $('recovery-values').textContent = ''; $('recovery-codes').hidden = true; if (session) await view('credentials'); else show('reset'); inform('Changes cancelled.'); });
+window.addEventListener('beforeunload', event => { if (dirty) { event.preventDefault(); event.returnValue = ''; } });
+(async () => {
+  if (location.pathname.startsWith('/ui/reset')) { show('reset'); const token = new URLSearchParams(location.hash.slice(1)).get('token'); history.replaceState(null, '', '/ui/reset'); if (token) { $('reset-token').value = token; $('reset-form').requestSubmit(); } }
+  else { try { await signedIn(); } catch { show('signin'); } }
+})();

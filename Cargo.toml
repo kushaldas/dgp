@@ -7,6 +7,12 @@ description = "An identity directory built on Tunnelbana and PostgreSQL"
 
 [dependencies]
 anyhow = "1"
+argon2 = "0.6"
+base64 = "0.22"
+ring = "0.17"
+totp-rs = { version = "6", features = ["std", "otpauth"] }
+webauthn-rs = { version = "0.6.2", features = ["danger-allow-state-serialisation"] }
+zxcvbn = "3.1"
 chrono = { version = "0.4", features = ["serde"] }
 sea-orm = { version = "2.0.4", default-features = false, features = ["macros", "sqlx-postgres", "runtime-tokio-rustls", "with-chrono", "with-uuid", "with-json"] }
 sea-orm-migration = { version = "2.0.4", default-features = false, features = ["sqlx-postgres", "runtime-tokio-rustls"] }
