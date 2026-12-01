@@ -60,6 +60,9 @@ class Consumer(LDAPObject, SyncreplConsumer):
         self.password_attribute = config.get('unix_password_attribute', '').lower()
         if self.password_attribute not in ('', 'userpassword', 'sambantpassword', 'ipanthash'):
             raise ValueError('Unsupported machine-password source attribute')
+        self.primary_password_attribute = config.get('primary_password_attribute', '').lower()
+        if self.primary_password_attribute not in ('', 'userpassword', 'sambantpassword', 'ipanthash'):
+            raise ValueError('Unsupported primary-password source attribute')
         self.config = config
         self.checkpoint = checkpoint
         self.namespace = UUID(checkpoint['source'])
@@ -195,21 +198,22 @@ class Consumer(LDAPObject, SyncreplConsumer):
                 values = attrs.get(self.ssh_attribute, [])
                 if len(values)>64: raise ValueError('Too many source SSH keys')
                 extra['ssh_public_keys'] = {'ldap-'+hashlib.sha256(v).hexdigest()[:32]:v.decode('utf-8') for v in values}
-            if person and self.password_attribute:
-                values = attrs.get(self.password_attribute, [])
+            for target, attribute in (('unix_password', self.password_attribute), ('primary_password', self.primary_password_attribute)):
+                if not person or not attribute: continue
+                values = attrs.get(attribute, [])
                 if len(values)>1: raise ValueError('Source password attribute must have one value')
                 if not values:
-                    extra['unix_password'] = None
+                    extra[target] = None
                 else:
                     value = values[0]
                     if len(value)>4096: raise ValueError('Source password exceeds import bound')
-                    if self.password_attribute == 'ipanthash':
+                    if attribute == 'ipanthash':
                         if len(value)!=16: raise ValueError('Invalid binary IPA password hash')
                         encoded = 'ipaNTHash: '+base64.b64encode(value).decode('ascii')
                     else:
                         encoded = value.decode('utf-8')
-                        if self.password_attribute == 'sambantpassword': encoded = 'sambaNTPassword: '+encoded
-                    extra['unix_password'] = encoded
+                        if attribute == 'sambantpassword': encoded = 'sambaNTPassword: '+encoded
+                    extra[target] = encoded
             if extra:
                 extension = ACCOUNT if person else GROUP_EXTENSION
                 data['schemas'].append(extension)
@@ -231,7 +235,7 @@ def synchronize(config):
     try:
         attributes=['objectClass','uid','cn','displayName','mail','member','uniqueMember','memberUid','nsAccountLock','entryUUID','nsUniqueId']
         if consumer.import_posix: attributes.extend(['uidNumber','gidNumber','loginShell'])
-        attributes.extend(a for a in (consumer.ssh_attribute, consumer.password_attribute) if a)
+        attributes.extend(a for a in (consumer.ssh_attribute, consumer.password_attribute, consumer.primary_password_attribute) if a)
         msgid=consumer.syncrepl_search(config['source']['base'],ldap.SCOPE_SUBTREE,mode='refreshOnly',
             filterstr=config['source'].get('filter','(|(objectClass=inetOrgPerson)(objectClass=groupOfNames))'),
             attrlist=attributes)

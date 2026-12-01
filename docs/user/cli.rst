@@ -132,6 +132,6 @@ Inspect supported request shapes or download OpenAPI::
     dgpctl raw PATCH '/api/v1/persons/UUID?revision=3' --data-file changes.json
 
 ``--data-file -`` reads JSON from stdin. Raw mode supports GET, POST, PUT, PATCH
-and DELETE but grants no additional authority. Schema inspection is read-only;
+and DELETE but grants no additional authority. Attribute search matches a case-insensitive prefix. Schema inspection is read-only;
 custom schema mutation is not implemented. Avoid placing secret JSON in shell
 arguments; use a private file or stdin where the interface supports it.

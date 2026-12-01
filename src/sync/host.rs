@@ -1,4 +1,4 @@
-//! Source-owned host attributes, applied only inside an authenticated SCIM batch.
+//! Source-owned host and primary-password attributes inside an authenticated batch.
 //!
 //! This path does not accept local enrollment tokens or declarative assertions.
 //! Omitted attributes remain unchanged; yielded attributes are never imported.
@@ -25,7 +25,12 @@ fn default_shell() -> String {
 pub(super) fn take(attrs: &mut Value) -> Value {
     let mut result = serde_json::Map::new();
     if let Some(attrs) = attrs.as_object_mut() {
-        for field in ["posix", "ssh_public_keys", "unix_password"] {
+        for field in [
+            "posix",
+            "ssh_public_keys",
+            "unix_password",
+            "primary_password",
+        ] {
             if let Some(value) = attrs.remove(field) {
                 result.insert(field.into(), value);
             }
@@ -137,6 +142,27 @@ pub(super) async fn apply(
                 "machine-password import must be encoded text or null",
             ))?;
             unix::store_import(tx, state, id, encoded).await?;
+        }
+    }
+    if let Some(value) = attrs
+        .get("primary_password")
+        .filter(|_| !yielded.contains("primary_password"))
+    {
+        if kind != "person" {
+            return Err(ApiError::Invalid("primary passwords require a person"));
+        }
+        if value.is_null() {
+            crate::credentials::legacy::remove(tx, id).await?;
+        } else {
+            crate::credentials::legacy::store(
+                tx,
+                state,
+                id,
+                value.as_str().ok_or(ApiError::Invalid(
+                    "primary-password import must be encoded text or null",
+                ))?,
+            )
+            .await?;
         }
     }
     Ok(())

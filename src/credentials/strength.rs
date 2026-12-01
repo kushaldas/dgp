@@ -129,6 +129,7 @@ pub(super) async fn assess(
 #[serde(rename_all = "snake_case")]
 enum Purpose {
     Primary,
+    SingleFactor,
     Unix,
 }
 /// Private edit capabilities are required even for advisory password checks.
@@ -148,6 +149,7 @@ pub(super) async fn preview(
     let edit = edit(&tx, &state.secrets, &token.0).await?;
     let (field, floor) = match &input.purpose {
         Purpose::Primary => ("primary_password", 10),
+        Purpose::SingleFactor => ("primary_password", 15),
         Purpose::Unix => ("unix_password", 15),
     };
     if (edit.addition_only && field == "unix_password")

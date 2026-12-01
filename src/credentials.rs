@@ -1,6 +1,7 @@
 //! Transactional credential enrollment and recovery with single-use invitations.
 
 mod changes;
+pub(crate) mod legacy;
 mod strength;
 
 use crate::{api::AppState, auth::Operator, error::ApiError, groups, security, sql};
@@ -37,6 +38,10 @@ impl tunnelbana_runtime::actix_web::FromRequest for EditToken {
 /// Bind all credential routes to the version-one scope.
 pub fn configure(routes: &mut web::ServiceConfig) {
     routes
+        .route(
+            "/persons/{id}/credentials/import-password",
+            web::post().to(legacy::import),
+        )
         .route("/persons/{id}/credential-reset", web::post().to(reset))
         .route("/persons/{id}/credentials", web::get().to(status))
         .route("/self/device-invitations", web::post().to(invite_device))

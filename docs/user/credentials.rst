@@ -115,3 +115,14 @@ The editor accepts ``status``, ``label``, ``password``, ``recovery``,
 Passwords and codes are prompted privately. Commit requires ``yes``; EOF or
 interruption cancels the edit. Browser passkey ceremonies remain in the portal.
 Redeem an invitation privately with ``dgpctl self use-reset-token``.
+
+Migrated primary passwords
+--------------------------
+
+An administrator or authoritative source may enroll a migration-only primary
+password. Its sign-in asks for the password directly, but it does not count as
+MFA and cannot satisfy an MFA/passkey policy. A background hash upgrade does not
+change that assurance. Enroll a passkey or password/TOTP credential when required
+by policy. The staged editor permits label changes, removal and a strong password
+replacement; replacements require at least 15 characters and all normal checks.
+Recovery codes are available only for MFA credentials.

@@ -132,6 +132,8 @@ async fn start(
     let kind: String = row.try_get("", "kind")?;
     let (step, challenge, stored) = if kind == "mfa" {
         ("totp", Value::Null, Value::Null)
+    } else if kind == "password" {
+        ("password", Value::Null, Value::Null)
     } else if kind == "attested_passkey" {
         let key: AttestedPasskey = serde_json::from_value(row.try_get("", "material")?)
             .map_err(|_| ApiError::Unavailable)?;
@@ -308,14 +310,14 @@ async fn second_factor(
     Ok(HttpResponse::Ok().json(json!({"step":"password"})))
 }
 
-/// A password is only accepted after a valid second factor in this challenge.
+/// MFA requires its second factor; migration-only password challenges remain single factor.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Password {
     password: String,
 }
 
-/// Perform expensive password verification only after the one-time proof succeeds.
+/// Verify only the server-selected credential path, preserving its actual assurance.
 async fn password(
     request: HttpRequest,
     state: web::Data<AppState>,
@@ -326,11 +328,28 @@ async fn password(
     if input.password.chars().count() > 128 {
         return fail(tx, attempt).await;
     }
-    let mfa: Mfa = state.secrets.open(
-        "mfa",
-        attempt.material.as_str().ok_or(ApiError::Unavailable)?,
-    )?;
-    if !security::verify_password(input.password.clone(), mfa.password).await? {
+    let valid = match attempt.kind.as_str() {
+        "mfa" => {
+            let mfa: Mfa = state.secrets.open(
+                "mfa",
+                attempt.material.as_str().ok_or(ApiError::Unavailable)?,
+            )?;
+            security::verify_password(input.password.clone(), mfa.password).await?
+        }
+        "password" => {
+            credentials::legacy::verify(
+                &tx,
+                &state,
+                attempt.person,
+                attempt.credential,
+                &attempt.material,
+                input.password.clone(),
+            )
+            .await?
+        }
+        _ => false,
+    };
+    if !valid {
         return fail(tx, attempt).await;
     }
     success(tx, &state, attempt).await

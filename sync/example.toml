@@ -25,3 +25,5 @@ uuid_attribute = "entryUUID"
 # An absent configured password removes the imported machine password; an absent
 # SSH attribute removes source-owned SSH keys. Omitted mappings preserve them.
 # Changing mappings requires system sync force-refresh before the next run.
+# Optional, independent interactive migration (single-factor assurance only):
+# primary_password_attribute = "userPassword" # also sambaNTPassword / ipaNTHash

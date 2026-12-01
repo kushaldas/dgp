@@ -159,16 +159,29 @@ pub(super) async fn bind(
             {
                 return Err(ApiError::Unauthorized);
             }
-            // Exactly one primary credential is installed by the enrollment API.
-            let row=sql::one(&tx,"SELECT id,material FROM credential WHERE person_id=$1 AND kind='mfa' AND revoked_at IS NULL AND (locked_until IS NULL OR locked_until<=now()) ORDER BY created_at DESC LIMIT 1",vec![person.into()]).await?.ok_or(ApiError::Unauthorized)?;
+            // Select the newest primary credential; fallback never grants interactive rights.
+            let row=sql::one(&tx,"SELECT id,kind,material FROM credential WHERE person_id=$1 AND kind IN ('mfa','password') AND revoked_at IS NULL AND (locked_until IS NULL OR locked_until<=now()) ORDER BY created_at DESC LIMIT 1",vec![person.into()]).await?.ok_or(ApiError::Unauthorized)?;
             let id: Uuid = row.try_get("", "id")?;
             let material = row
                 .try_get::<serde_json::Value>("", "material")?
                 .as_str()
                 .ok_or(ApiError::Unavailable)?
                 .to_owned();
-            let mfa: Mfa = state.secrets.open("mfa", &material)?;
-            if !security::verify_password(password, mfa.password).await? {
+            let valid = if row.try_get::<String>("", "kind")? == "password" {
+                crate::credentials::legacy::verify(
+                    &tx,
+                    state,
+                    person,
+                    id,
+                    &serde_json::json!(material),
+                    password,
+                )
+                .await?
+            } else {
+                let mfa: Mfa = state.secrets.open("mfa", &material)?;
+                security::verify_password(password, mfa.password).await?
+            };
+            if !valid {
                 sql::exec(&tx,"UPDATE credential SET failures=LEAST(failures+1,20),locked_until=now()+make_interval(secs=>CASE WHEN failures>=9 THEN 86400 ELSE power(2,failures)::integer END) WHERE id=$1",vec![id.into()]).await?;
                 tx.commit().await?;
                 return Err(ApiError::Unauthorized);
@@ -179,7 +192,18 @@ pub(super) async fn bind(
                 vec![id.into()],
             )
             .await?;
-            Proof::Primary(id, security::token_hash(&material))
+            let current: serde_json::Value = sql::one(
+                &tx,
+                "SELECT material FROM credential WHERE id=$1",
+                vec![id.into()],
+            )
+            .await?
+            .ok_or(ApiError::Unavailable)?
+            .try_get("", "material")?;
+            Proof::Primary(
+                id,
+                security::token_hash(current.as_str().ok_or(ApiError::Unavailable)?),
+            )
         }
     };
     tx.commit().await?;

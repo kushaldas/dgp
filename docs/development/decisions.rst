@@ -42,3 +42,5 @@ Decisions
 * :download:`ADR 0031: Native distribution acceptance and explicit local PAM fallback <../adr/0031-distribution-pam-stacks.md>`
 * :download:`ADR 0032: Bounded legacy machine-password imports and verification upgrades <../adr/0032-portable-legacy-machine-passwords.md>`
 * :download:`ADR 0033: Atomic source-owned host attribute transfers <../adr/0033-source-owned-host-attribute-transfer.md>`
+
+* :download:`ADR 0034: Single-factor primary-password migration <../adr/0034-single-factor-primary-password-migration.md>`

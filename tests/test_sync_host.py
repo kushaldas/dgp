@@ -156,6 +156,7 @@ base="dc=example,dc=test"
 uuid_attribute={json.dumps('nsUniqueId' if ldap_source['backend']=='389' else 'entryUUID')}
 import_posix=true
 unix_password_attribute="userPassword"
+primary_password_attribute="userPassword"
 ssh_attribute="ipaSshPubKey"
 ''')
     def run():
@@ -167,12 +168,19 @@ ssh_attribute="ipaSshPubKey"
     assert api.get('/api/v1/entries/'+person['uuid']+'/posix').json()['gidnumber']==uid
     assert anonymous.post('/api/v1/unix/authenticate',data={'name':name,'password':password}).status==200
     before=stored(db,person);assert set(decrypted(person,before[0]))=={'salt','hash'}
+    # Explicitly map the same source hash to both scopes; no implicit copying occurs.
+    credential=api.get('/api/v1/persons/'+person['uuid']+'/credentials').json()[0]['uuid']
+    result=anonymous.post('/api/v1/auth/start',data={'name':name,'credential':credential})
+    assert result.status==200 and result.json()['step']=='password'
+    assert anonymous.post('/api/v1/auth/password',data={'password':password}).status==200
+    primary_before=db.execute('SELECT material,password_changed_at,import_fingerprint FROM credential WHERE id=%s',(credential,)).fetchone()
     keys=api.get('/api/v1/entries/'+person['uuid']+'/ssh').json()['items']
     assert len(keys)==1 and keys[0]['public_key'].split()[:2]==ssh.split()[:2]
     # A changed non-secret LDAP field retransfers the same source hash without downgrade.
     ldap_source['modify'](f'dn: {dn}\nchangetype: modify\nreplace: cn\ncn: Changed name\n\n')
     result=run();assert result.returncode==0,result.stderr
     assert stored(db,person)==before
+    assert db.execute('SELECT material,password_changed_at,import_fingerprint FROM credential WHERE id=%s',(credential,)).fetchone()==primary_before
     # Invalid source material rolls back metadata and checkpoint together.
     checkpoint=worker.get('/scim/v2/SyncState').json()
     if ldap_source['backend']=='openldap':

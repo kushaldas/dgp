@@ -72,5 +72,7 @@ def test_cli_schema_catalog_and_download_alias(base_url,token,tmp_path):
     assert person['schema']['properties']['mail']['type']=='array'
     fields=run_cli(base_url,tmp_path,'schema','attribute','search','mail',token=token)
     assert fields and all(field['attribute']=='mail' for field in fields)
+    assert run_cli(base_url,tmp_path,'schema','attribute','search','MAIL',token=token)==fields
+    assert run_cli(base_url,tmp_path,'schema','attribute','search','ails',token=token)==[]
     run_cli(base_url,tmp_path,'schema','class','get','Missing',token=token,expected=1)
     assert run_cli(base_url,tmp_path,'system','api','download-schema',token=token)['openapi']=='3.1.0'

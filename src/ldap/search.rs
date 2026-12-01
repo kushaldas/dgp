@@ -169,7 +169,7 @@ async fn entry(
             .await?
             .allow_primary_cred_fallback
     {
-        changed=sql::one(tx,"SELECT max(COALESCE(password_changed_at,created_at)) AS changed FROM credential WHERE person_id=$1 AND kind='mfa' AND revoked_at IS NULL",vec![id.into()]).await?.map(|r|r.try_get::<Option<chrono::DateTime<chrono::Utc>>>("","changed")).transpose()?.flatten();
+        changed=sql::one(tx,"SELECT max(COALESCE(password_changed_at,created_at)) AS changed FROM credential WHERE person_id=$1 AND kind IN ('mfa','password') AND revoked_at IS NULL",vec![id.into()]).await?.map(|r|r.try_get::<Option<chrono::DateTime<chrono::Utc>>>("","changed")).transpose()?.flatten();
     }
     if let Some(changed) = changed {
         entry.put(

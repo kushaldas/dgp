@@ -109,7 +109,7 @@ $('login-form').onsubmit = action(async () => {
   loginStep = result.step;
   if (loginStep === 'choose') { $('credential-select').replaceChildren(...result.credentials.map(c => new Option(c.label + ' (' + c.kind + ')', c.uuid))); $('credential-choice').hidden = false; }
   if (loginStep === 'totp') { $('username').disabled = true; $('credential-choice').hidden = true; $('otp-step').hidden = false; $('login-code').focus(); }
-  if (loginStep === 'password') { $('otp-step').hidden = true; $('password-step').hidden = false; $('login-password').focus(); $('login-submit').textContent = reauth ? 'Enable changes' : 'Sign in'; }
+  if (loginStep === 'password') { $('username').disabled = true; $('credential-choice').hidden = true; $('otp-step').hidden = true; $('password-step').hidden = false; $('login-password').focus(); $('login-submit').textContent = reauth ? 'Enable changes' : 'Sign in'; }
   if (loginStep === 'passkey') { await api('/auth/passkey', 'POST', await authenticatePasskey(result.challenge)); await signedIn(); }
 });
 $('elevate').onclick = action(async () => { reauth = true; loginStep = 'name'; show('signin'); $('username').value = profile.name; inform('Authenticate again with the same credential to enable changes.'); });
@@ -129,10 +129,12 @@ function credentialControls(item, mutable) {
   const field = (text, type, value='') => { const label=document.createElement('label'), input=document.createElement('input'); label.textContent=text; input.type=type; input.value=value; input.maxLength=128; if(type==='password') input.autocomplete='new-password'; label.append(input); controls.append(label); return input; };
   const name=field('Replacement label','text',item.label);
   button('Stage label', async () => { await api('/credential-updates/current/label','PUT',{credential:item.uuid,label:name.value},true); await refreshEdits(); });
-  if(item.kind==='mfa') {
+  if(item.kind==='mfa' || item.kind==='password') {
     const password=field('Replacement password','password');
-    attachPasswordFeedback(password, 'primary');
+    attachPasswordFeedback(password, item.kind==='password' ? 'single_factor' : 'primary');
     button('Stage password', async () => { await api('/credential-updates/current/password','PUT',{credential:item.uuid,password:password.value},true); password.value=''; await refreshEdits(); });
+  }
+  if(item.kind==='mfa') {
     button('Generate recovery codes', async () => { const result=await api('/credential-updates/current/recovery-codes','POST',{credential:item.uuid},true); $('recovery-values').textContent=result.recovery_codes.join('\n'); $('recovery-codes').hidden=false; await refreshEdits(); });
     button('Revoke recovery codes', async () => { await api('/credential-updates/current/recovery-codes','DELETE',{credential:item.uuid},true); $('recovery-values').textContent=''; $('recovery-codes').hidden=true; await refreshEdits(); });
   }

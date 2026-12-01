@@ -726,6 +726,7 @@ fn scim_attributes(kind: &str, data: &Value) -> Result<Value, ApiError> {
                     "posix",
                     "ssh_public_keys",
                     "unix_password",
+                    "primary_password",
                 ][..]
             } else {
                 &["description", "posix"][..]

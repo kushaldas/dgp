@@ -92,6 +92,19 @@ def resolve(client, collection, value):
         raise ApiError('Entry not found.', 404) from None
 
 
+def imported_hash(path):
+    """Read one bounded encoded migration value without using argv or output for secrets."""
+    source = sys.stdin if path == '-' else open(path, encoding='utf-8')
+    try:
+        try: encoded = source.read(4099).removesuffix('\n').removesuffix('\r')
+        except UnicodeError: raise ApiError('Hash file must contain UTF-8 text.') from None
+    finally:
+        if source is not sys.stdin: source.close()
+    if not encoded or len(encoded)>4096 or any(char in encoded for char in '\r\n\0'):
+        raise ApiError('Hash file must contain one bounded encoded hash.')
+    return encoded
+
+
 def authenticate(client, name, reauth=False):
     """Preserve the server's TOTP-first order and original-credential requirement."""
     if not name:
@@ -104,10 +117,11 @@ def authenticate(client, name, reauth=False):
                 print(f"{credential['uuid']}  {credential['label']}  ({credential['kind']})", file=sys.stderr)
             selected = input('Credential UUID: ').strip()
         start = client.request('POST', '/api/v1/auth/start', {'name': name, 'reauth': reauth, 'credential': selected})
-    if start['step'] != 'totp':
+    if start['step'] not in ('totp','password'):
         raise ApiError('This credential requires a browser. Sign in through /ui.')
-    code = os.environ.get('DGP_CODE') or getpass.getpass('Authenticator or recovery code: ')
-    client.request('POST', '/api/v1/auth/totp', {'code': code})
+    if start['step'] == 'totp':
+        code = os.environ.get('DGP_CODE') or getpass.getpass('Authenticator or recovery code: ')
+        client.request('POST', '/api/v1/auth/totp', {'code': code})
     password = os.environ.get('DGP_PASSWORD') or getpass.getpass('Password: ')
     return client.request('POST', '/api/v1/auth/password', {'password': password})
 
@@ -212,6 +226,7 @@ def parser():
             credentials = commands.add_parser('credential').add_subparsers(dest='operation',required=True)
             for operation in ['status','update']:
                 credentials.add_parser(operation).add_argument('entry')
+            imported = credentials.add_parser('import-password'); imported.add_argument('entry'); imported.add_argument('hash_file', help='Encoded hash file, or - for stdin')
             radius = commands.add_parser('radius').add_subparsers(dest='operation', required=True)
             for operation in ['generate-secret','show-secret','delete-secret']:
                 radius.add_parser(operation).add_argument('entry')
@@ -396,8 +411,8 @@ def credential_editor(client, person=None):
             try:
                 if command in ('status','?','help'):emit(request(),'json')
                 elif command=='strength':
-                    purpose=input('Password purpose [primary/unix]: ').strip()
-                    if purpose not in ('primary','unix'):raise ApiError('Use primary or unix.')
+                    purpose=input('Password purpose [primary/single_factor/unix]: ').strip()
+                    if purpose not in ('primary','single_factor','unix'):raise ApiError('Use primary, single_factor or unix.')
                     emit(request('POST','/password-feedback',{'password':getpass.getpass('Password to check: '),'purpose':purpose}),'json')
                 elif command in ('label','password','recovery','revoke-recovery','remove'):
                     credential=str(UUID(input('Credential UUID: ').strip()))
@@ -555,7 +570,7 @@ def main(argv=None):
                 if args.entry not in definitions: raise ApiError('Schema type not found.', 404)
                 result = {'name':args.entry,'schema':definitions[args.entry]}
         else:
-            result = [{'class':name,'attribute':attribute,'schema':value} for name,definition in sorted(definitions.items()) for attribute,value in sorted(definition.get('properties',{}).items()) if args.prefix.casefold() in attribute.casefold()]
+            result = [{'class':name,'attribute':attribute,'schema':value} for name,definition in sorted(definitions.items()) for attribute,value in sorted(definition.get('properties',{}).items()) if attribute.casefold().startswith(args.prefix.casefold())]
         emit(result,args.output);return
     if args.command == 'system':
         if args.action in ('download-schema','api'): result = client.request('GET','/openapi.json')
@@ -736,14 +751,7 @@ def main(argv=None):
         elif args.operation == 'delete-password':
             result = client.request('DELETE', endpoint + '/unix-password')
         elif args.operation == 'import-password':
-            source = sys.stdin if args.hash_file == '-' else open(args.hash_file, encoding='utf-8')
-            try:
-                try: encoded = source.read(4099).removesuffix('\n').removesuffix('\r')
-                except UnicodeError: raise ApiError('Hash file must contain UTF-8 text.') from None
-            finally:
-                if source is not sys.stdin: source.close()
-            if not encoded or len(encoded)>4096 or any(char in encoded for char in '\r\n\0'):
-                raise ApiError('Hash file must contain one bounded encoded hash.')
+            encoded = imported_hash(args.hash_file)
             result = client.request('POST', endpoint + '/unix-password/import', {'hash':encoded})
         else:
             try:
@@ -774,7 +782,9 @@ def main(argv=None):
     elif args.action == 'credential' and args.command == 'person':
         if args.operation == 'update':
             credential_editor(client,item['uuid']); return
-        result = client.request('GET',target+'/credentials')
+        if args.operation == 'import-password':
+            result = client.request('POST',target+'/credentials/import-password',{'hash':imported_hash(args.hash_file)})
+        else: result = client.request('GET',target+'/credentials')
     elif args.action == 'credential':
         if args.operation == 'status': result = [item for item in client.request('GET', target + '/tokens') if item.get('generated_password')]
         else: result = client.request('POST' if args.operation == 'generate' else 'DELETE', target + '/generated-password', {'expires_at': args.expires_at} if args.operation == 'generate' else None)

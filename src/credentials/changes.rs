@@ -48,7 +48,7 @@ async fn current(
     }
     let row = sql::one(tx,"SELECT kind,material FROM credential WHERE id=$1 AND person_id=$2 AND revoked_at IS NULL FOR UPDATE",vec![id.into(),edit.person.into()]).await?.ok_or(ApiError::NotFound)?;
     let kind: String = row.try_get("", "kind")?;
-    let field = if kind == "mfa" {
+    let field = if matches!(kind.as_str(), "mfa" | "password") {
         "primary_password"
     } else {
         "passkeys"
@@ -131,14 +131,19 @@ pub(super) async fn password(
 ) -> Result<HttpResponse, ApiError> {
     let tx = state.db.begin().await?;
     let mut edit = edit(&tx, &state.secrets, &token.0).await?;
-    if current(&tx, &edit, input.credential)
+    let kind = current(&tx, &edit, input.credential)
         .await?
-        .try_get::<String>("", "kind")?
-        != "mfa"
-    {
+        .try_get::<String>("", "kind")?;
+    if !matches!(kind.as_str(), "mfa" | "password") {
         return Err(ApiError::Invalid("credential has no primary password"));
     }
-    check_password(&tx, edit.person, &input.password, 10).await?;
+    check_password(
+        &tx,
+        edit.person,
+        &input.password,
+        if kind == "password" { 15 } else { 10 },
+    )
+    .await?;
     let material = PasswordMaterial {
         hash: security::hash_password(input.password.clone()).await?,
         length: input.password.chars().count(),
@@ -174,7 +179,27 @@ pub(super) async fn commit(
             )
             .await?;
         }
-        if change.recovery.is_some() || change.password.is_some() {
+        if row.try_get::<String>("", "kind")? == "password" {
+            if change.recovery.is_some() {
+                return Err(ApiError::Invalid(
+                    "single-factor passwords have no recovery codes",
+                ));
+            }
+            if let Some(password) = &change.password {
+                let password: PasswordMaterial =
+                    secrets.open(&format!("password-change:{id}"), password)?;
+                if password.length < minimum.max(15) as usize {
+                    return Err(ApiError::Invalid(
+                        "password no longer meets the current account policy",
+                    ));
+                }
+                let material = legacy::Material {
+                    password: password.hash,
+                };
+                sql::exec(tx,"UPDATE credential SET material=$2,password_changed_at=now(),failures=0,locked_until=NULL,import_fingerprint=NULL WHERE id=$1",vec![(*id).into(),json!(secrets.seal(&format!("primary-password:{id}"),&material)?).into()]).await?;
+                legacy::invalidate(tx, *id).await?;
+            }
+        } else if change.recovery.is_some() || change.password.is_some() {
             if row.try_get::<String>("", "kind")? != "mfa" {
                 return Err(ApiError::Invalid("credential has no primary password"));
             }

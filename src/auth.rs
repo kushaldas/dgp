@@ -258,6 +258,7 @@ impl Operator {
 /// Map stored credential types to a policy strength without trusting client claims.
 pub fn credential_class(kind: &str) -> Result<CredentialClass, ApiError> {
     match kind {
+        "password" => Ok(CredentialClass::Any),
         "mfa" => Ok(CredentialClass::Mfa),
         "passkey" => Ok(CredentialClass::Passkey),
         "attested_passkey" => Ok(CredentialClass::AttestedPasskey),

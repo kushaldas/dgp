@@ -2107,6 +2107,68 @@
         ]
       }
     },
+    "/api/v1/persons/{id}/credentials/import-password": {
+      "post": {
+        "summary": "Import a migration-only single-factor primary password; elevated people administrators only",
+        "operationId": "post__api_v1_persons_id_credentials_import_password",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "persons"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "hash": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096,
+                    "writeOnly": true
+                  }
+                },
+                "required": [
+                  "hash"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/persons/{id}/credentials": {
       "get": {
         "summary": "Inspect enrolled credential metadata",
@@ -8433,6 +8495,7 @@
                     "type": "string",
                     "enum": [
                       "primary",
+                      "single_factor",
                       "unix"
                     ]
                   }
@@ -8893,6 +8956,15 @@
             "maxLength": 4096,
             "writeOnly": true,
             "description": "Bounded encoded machine-password hash, or null for removal. Omitted/yielded values remain unchanged."
+          },
+          "primary_password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 4096,
+            "writeOnly": true,
+            "description": "Migration-only single-factor primary hash, or null to revoke the imported credential. Never grants MFA assurance."
           }
         },
         "required": []

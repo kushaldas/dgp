@@ -169,3 +169,22 @@ Choose one operation, not both. Finalise releases imported entries into local
 management. Terminate soft-deletes them and retains provenance. Both retire the
 source/tokens permanently; a replacement source cannot adopt retained local or
 foreign tombstones. Test representative account access before finalising migration.
+
+Primary password mapping
+------------------------
+
+Set ``primary_password_attribute`` independently to ``userPassword``,
+``sambaNTPassword`` or ``ipaNTHash`` to migrate interactive passwords. The SCIM
+Account extension uses ``primary_password`` with an encoded hash or null. This
+creates a migration-only single-factor credential; it never creates MFA or
+removes other enrolled authenticators. Source replacement/removal revokes its
+sessions and challenges. Identical retransfers preserve native upgrades.
+
+Yielding ``primary_password`` preserves local changes, including at initial
+creation. An absent configured source attribute revokes the imported credential;
+an omitted mapping leaves it unchanged. Primary and machine passwords are never
+copied implicitly. Configuring both mappings deliberately imports into both
+scopes. Review source read permissions and require force-refresh after changing
+mapping configuration. MFA/passkey policy still blocks this single-factor
+credential, and ordinary local password edits enforce a 15-character floor and
+mandatory breach/strength checks.

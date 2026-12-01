@@ -26,7 +26,7 @@ Implemented feature areas
      - Custom access profiles are separate work.
    * - 03 Credentials
      - Staged passkeys/MFA, edits/recovery, attestation, application/Unix/RADIUS/SSH/certificate credentials, breach tooling and portable machine hash imports.
-     - Primary interactive legacy import and portable TPM-hash transfer are not supported.
+     - Primary legacy import and source transfer retain single-factor assurance; portable TPM-hash transfer is not supported.
    * - 04 Authentication
      - Read-only sessions, same-credential write windows, live revocation, signup/recovery and reciprocal identity verification.
      - Inbound federation pending.
@@ -59,7 +59,7 @@ Implemented feature areas
      - Does not disconnect existing NAS sessions.
    * - 15 Sync
      - Atomic source-scoped SCIM, authority guards, checkpoints and real OpenLDAP/389 worker.
-     - POSIX/SSH/machine-hash transfer implemented and tested against OpenLDAP/389; primary password transfer pending.
+     - POSIX/SSH/machine-hash transfer implemented and tested against OpenLDAP/389; primary password transfer retains single-factor assurance.
    * - 16 Declarative
      - Ordered JSON/Hjson metadata, per-file transactions/digests, startup/SIGHUP/API reload.
      - Secrets and POSIX enrollment are not declarative assertions.

@@ -124,5 +124,35 @@ ownership. Repeating the exact import preserves that upgrade and soft-lock evide
 Different imported material changes the generation and invalidates old LDAP binds.
 A normal password replacement forgets the import fingerprint.
 
-These imports affect machine passwords only. Primary interactive-password migration
-and its authentication assurance remain separate unfinished work.
+These imports affect machine passwords only. Interactive migration uses the
+separate operation and assurance rules below.
+
+Primary-password migration
+--------------------------
+
+Use a separate, elevated people-administration operation for interactive migration::
+
+    dgpctl person credential import-password alice legacy.hash
+
+The endpoint is ``POST /api/v1/persons/{uuid}/credentials/import-password`` with
+write-only ``hash`` input. It creates or replaces one migration-only ``password``
+credential, preserving other MFA/passkeys. Self-service and help-desk reset rights
+alone do not permit hash imports. The accepted formats and work limits are the
+same as machine imports; copied TPM-bound values remain unsupported.
+
+This is single-factor authentication. Its assurance stays ``any`` after an
+Argon2id upgrade, and an MFA/passkey policy blocks login and existing sessions.
+The server selects a direct password challenge for this credential while retaining
+TOTP-first ordering for MFA. Sessions still start read-only; same-credential
+reauthentication opens the ordinary write window.
+
+Repeated identical imports preserve upgrades, age, soft locks and sessions.
+Changed imports revoke the credential's sessions and outstanding challenges.
+The normal staged editor can rename, remove or replace its password, with all
+mandatory checks and the 15-character single-factor floor. Password replacement
+clears the import fingerprint and revokes sessions. Recovery codes require MFA.
+
+The SCIM ``primary_password`` attribute and independent LDAP-worker
+``primary_password_attribute`` mapping support source-owned migration. Null or
+absence of a configured source attribute retires the imported credential, while
+yielded/omitted attributes preserve local state. See :doc:`../integrations/sync`.

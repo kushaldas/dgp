@@ -645,7 +645,7 @@ The separate `/scim/v2` interface accepts **only** a dedicated source bearer tok
 - User data requires the core SCIM User schema and immutable `externalId`; supported
   fields are `userName`, `displayName`, `emails:[{value,primary}]`, `active`, and the
   `urn:dgp:params:scim:schemas:extension:1.0:Account` object with `legal_name`,
-  `valid_from`, `expires_at`, `posix`, `ssh_public_keys` and `unix_password`.
+  `valid_from`, `expires_at`, `posix`, `ssh_public_keys`, `unix_password` and `primary_password`.
   Group data uses the core Group schema,
   `displayName` as canonical group name, `members:[{value:UUID}]`, and the
   `urn:dgp:params:scim:schemas:extension:1.0:Group` object with `description` and `posix`.
@@ -948,8 +948,9 @@ uses the revisioned domain endpoint and preserves unmodified settings.
 names; reserved names remain protected. There is deliberately no read/merge/write
 add command over that endpoint's unversioned replacement contract.
 
-`schema class list|get TYPE` and `schema attribute search TEXT` inspect the
-server's supported request schemas. `system api download-schema` is an alias for
+`schema class list|get TYPE` and `schema attribute search PREFIX` inspect the
+server's supported request schemas. Attribute search uses a case-insensitive
+prefix match. `system api download-schema` is an alias for
 `system download-schema`. Schema commands require normal authenticated API access;
 they do not change the schema or expose database internals.
 
@@ -1180,4 +1181,45 @@ password and an absent SSH attribute removes source-owned keys. Unconfigured
 mappings preserve local state. Missing POSIX attributes preserve allocated IDs.
 The worker rejects distinct account `uidNumber`/`gidNumber` values because DGP
 uses one UID/private GID; use an explicit reviewed remapping before import.
-Primary interactive-password transfer remains separate from machine passwords.
+Primary interactive-password transfer is configured separately as described below.
+
+## Primary-password migration and single-factor assurance
+
+`POST /api/v1/persons/{id}/credentials/import-password {"hash":"encoded hash"}`
+requires elevated `idm_people_admins` and returns
+`{"credential":"uuid","kind":"password"}`. It accepts the same bounded portable
+encodings as machine imports. Ordinary self-service and help-desk reset rights
+alone cannot import a weak hash. The target must be an undeleted person. At most
+one active migration-password credential exists per person, within the normal
+64-credential bound; existing MFA/passkeys remain enrolled.
+
+This credential has `any` assurance. `/auth/start` returns `step:password` directly;
+MFA still returns TOTP first. MFA/passkey policy floors reject imported-password
+login, in-flight proofs, existing sessions and dependent OAuth grants. Rehashing
+to native Argon2id never upgrades assurance. Successful login is read-only and
+same-credential reauthentication opens the normal bounded write window.
+
+Identical imports preserve material upgrades, age, soft locks and sessions.
+Different imported material revokes bound sessions and challenges. Hash material
+is encrypted with the credential UUID; its keyed fingerprint is not published.
+A successful proof upgrades only material, preserving password age and source
+ownership. The existing staged password editor supports this credential with a
+15-character floor and all mandatory strength/breach checks. Commit clears the
+fingerprint and revokes its sessions. Recovery codes remain MFA-only. The private
+feedback endpoint accepts `purpose:single_factor` for primary-password guidance
+with that 15-character floor; `primary` remains the MFA-purpose floor of 10.
+
+Use `dgpctl person credential import-password PERSON HASH_FILE` (or `-` for stdin).
+The CLI never places encoded hashes in arguments or success output. Login and
+reauth follow the server-selected password-only or TOTP-first path.
+
+The SCIM Account extension additionally accepts `primary_password` as an encoded
+hash or null to revoke the imported credential. Omitted/yielded values preserve
+current state, including on initial creation. Source removal does not remove other
+MFA/passkeys. The LDAP worker opts in independently using
+`primary_password_attribute = "userPassword"`, `"sambaNTPassword"` or `"ipaNTHash"`.
+No primary/machine copying occurs unless both mappings are explicitly configured.
+An absent configured attribute revokes that imported primary credential. Changes
+to mappings require force-refresh. LDAP fallback remains explicit opt-in and
+requires POSIX; it uses the newest eligible MFA or migration-password credential,
+with reduced directory rights and live generation checks.
