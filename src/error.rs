@@ -28,6 +28,13 @@ pub enum ApiError {
 
 impl From<DbErr> for ApiError {
     fn from(error: DbErr) -> Self {
+        // Source ownership guards use a dedicated SQLSTATE, never message matching.
+        if let DbErr::Exec(sea_orm::RuntimeErr::SqlxError(ref inner))
+        | DbErr::Query(sea_orm::RuntimeErr::SqlxError(ref inner)) = error
+            && inner.as_database_error().and_then(|e| e.code()).as_deref() == Some("DG001")
+        {
+            return Self::Forbidden;
+        }
         match error.sql_err() {
             Some(SqlErr::UniqueConstraintViolation(_)) => Self::Conflict,
             _ => {

@@ -106,6 +106,7 @@ fn visible(model: person::Model, access: &crate::auth::Access) -> serde_json::Va
 
 /// Configure protected directory routes and public database readiness.
 pub fn configure(routes: &mut web::ServiceConfig) {
+    crate::sync::configure_scim(routes);
     routes
         .configure(crate::schema::configure)
         .configure(crate::oidc::protocol_routes)
@@ -154,6 +155,7 @@ pub fn configure(routes: &mut web::ServiceConfig) {
                 .configure(crate::ldap::configure)
                 .configure(crate::radius::configure)
                 .configure(crate::certificates::configure)
+                .configure(crate::sync::configure)
                 .configure(crate::mail::configure)
                 .configure(crate::oidc::configure)
                 .configure(crate::system::configure)

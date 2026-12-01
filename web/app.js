@@ -70,6 +70,9 @@ async function view(name) {
     for (const id of ['profile-name', 'legal-name']) $(id).disabled = !session.writable || !names;
     $('display-name').disabled = !session.writable; $('mail').disabled = !session.writable || !mail; $('profile-save').disabled = !session.writable;
   } else if (name === 'credentials') {
+    const source = await api('/persons/' + session.person + '/sync');
+    $('source-credentials').hidden = !source?.credential_portal;
+    if (source?.credential_portal) $('source-credential-link').href = source.credential_portal;
     const credentials = await api('/persons/' + session.person + '/credentials'); $('credential-list').replaceChildren();
     for (const credential of credentials) $('credential-list').append(row(credential.label, credential.kind + (credential.uuid === session.credential ? ' · This session' : ''), null));
     $('edit-credentials').disabled = !session.writable;

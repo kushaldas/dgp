@@ -271,6 +271,14 @@ async fn second_factor(
         .position(|hash| hash == &security::token_hash(&input.code))
     {
         mfa.recovery.remove(index);
+        // A proven one-time code may consume recovery material even when enrollment
+        // belongs to an external source. This capability is transaction-local.
+        sql::one(
+            &tx,
+            "SELECT set_config('dgp.verified_credential',$1,true)",
+            vec![attempt.credential.to_string().into()],
+        )
+        .await?;
         sql::exec(
             &tx,
             "UPDATE credential SET material=$2 WHERE id=$1",
@@ -335,6 +343,13 @@ async fn passkey(
     if key.update_credential(&result).is_none() {
         return fail(tx, attempt).await;
     }
+    // Only verified authenticator bookkeeping may bypass enrollment ownership.
+    sql::one(
+        &tx,
+        "SELECT set_config('dgp.verified_credential',$1,true)",
+        vec![attempt.credential.to_string().into()],
+    )
+    .await?;
     sql::exec(
         &tx,
         "UPDATE credential SET material=$2 WHERE id=$1",

@@ -170,5 +170,20 @@ route('/entries/{id}/certificates/{certificate}','delete','Revoke one account ce
 route('/radius/certificates/{fingerprint}','get','Dedicated RADIUS verifier checks key and immutable EAP identity')
 paths['/api/v1/radius/certificates/{fingerprint}']['get']['parameters']=[{'name':'fingerprint','in':'path','required':True,'schema':text},{'name':'identity','in':'query','required':True,'schema':uuid}]
 route('/radius/identities/{id}','get','Dedicated RADIUS service obtains current certificate-account VLAN policy')
-doc={'openapi':'3.1.0','info':{'title':'DGP Directory API','version':'0.1.0','description':'Versioned directory API. Sessions start read-only; reauthenticate with the original credential before writes. Personal data is projected according to current roles.'},'servers':[{'url':'/'}],'security':[{'bearer':[]},{'sessionCookie':[]}],'paths':paths,'components':{'securitySchemes':{'oauthAccessToken':{'type':'http','scheme':'bearer','description':'OIDC access token, distinct from directory API tokens'},'bearer':{'type':'http','scheme':'bearer'},'sessionCookie':{'type':'apiKey','in':'cookie','name':'__Host-dgp-session'},'credentialUpdate':{'type':'apiKey','in':'header','name':'X-DGP-Credential-Update'}},'schemas':schemas}}
+route('/system/sync','get','List synchronization sources (system administrators)')
+route('/system/sync','post','Create an incoming source',obj({'name':text},['name']),status='201')
+route('/system/sync/{id}','get','Inspect synchronization authority and lifecycle')
+route('/system/sync/{id}','put','Replace yielded attributes and credential portal',obj({'revision':{'type':'integer'},'yield_attributes':{'type':'array','items':text,'uniqueItems':True},'credential_portal':{'type':['string','null'],'format':'uri'}},['revision','yield_attributes']))
+route('/system/sync/{id}/tokens','post','Issue a dedicated source token, returned once',obj({'label':text},['label']),status='201')
+route('/system/sync/{id}/tokens','delete','Revoke every token without discarding source state',status='204')
+route('/system/sync/{id}/force-refresh','post','Clear the source cookie and advance revision')
+for action in ['finalise','terminate']:
+ route('/system/sync/{id}/'+action,'post','Permanently '+action+' synchronization',obj({'confirm':text,'revision':{'type':'integer'}},['confirm','revision']))
+route('/persons/{id}/sync','get','Own source portal and yielded attributes')
+route('/scim/v2/SyncState','get','Dedicated sync token reads its own checkpoint and identities')
+route('/scim/v2/Bulk','post','Atomic source-scoped SCIM batch and checkpoint',obj({'schemas':{'type':'array','items':text},'batch_id':uuid,'from_state':{'type':'integer'},'to_state':{'type':'string','maxLength':65536},'Operations':{'type':'array','maxItems':1000,'items':obj({'method':{'type':'string','enum':['PUT','DELETE']},'path':text,'data':{'type':['object','null']}},['method','path'])}},['schemas','batch_id','from_state','to_state','Operations']))
+for endpoint in ['/scim/v2/SyncState','/scim/v2/Bulk']:
+ paths[endpoint]=paths.pop('/api/v1'+endpoint)
+ for operation in paths[endpoint].values(): operation['security']=[{'syncToken':[]}]
+doc={'openapi':'3.1.0','info':{'title':'DGP Directory API','version':'0.1.0','description':'Versioned directory API. Sessions start read-only; reauthenticate with the original credential before writes. Personal data is projected according to current roles.'},'servers':[{'url':'/'}],'security':[{'bearer':[]},{'sessionCookie':[]}],'paths':paths,'components':{'securitySchemes':{'syncToken':{'type':'http','scheme':'bearer','description':'Dedicated syn_ source token; no directory or browser authority'},'oauthAccessToken':{'type':'http','scheme':'bearer','description':'OIDC access token, distinct from directory API tokens'},'bearer':{'type':'http','scheme':'bearer'},'sessionCookie':{'type':'apiKey','in':'cookie','name':'__Host-dgp-session'},'credentialUpdate':{'type':'apiKey','in':'header','name':'X-DGP-Credential-Update'}},'schemas':schemas}}
 Path('docs/openapi.json').write_text(json.dumps(doc,indent=2)+'\n')

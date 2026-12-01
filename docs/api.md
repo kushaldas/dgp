@@ -566,3 +566,96 @@ are checked per request; CA/CRL reload applies to new handshakes.
 The preview CLI supports `person certificate status NAME`,
 `person certificate create NAME CERTIFICATE_FILE LABEL`, and
 `person certificate delete NAME MAPPING_UUID`, also under `service-account`.
+
+## Incoming directory synchronization
+
+All `/api/v1/system/sync` operations require live elevated `system_admins`.
+`GET` lists sources; `POST {name}` creates an active source. `GET /{uuid}` returns
+its name, lifecycle status, revision, yielded attributes and credential portal.
+`PUT /{uuid} {revision,yield_attributes,credential_portal}` changes those settings.
+The portal is optional and must use HTTPS. Supported yielded attributes are
+`name`, `display_name`, `legal_name`, `mail`, `valid_from`, `expires_at`,
+`description`, `entry_managed_by`, `policy`, `member`, `posix`, `ssh_public_keys`,
+`passkeys`, `primary_password`, `unix_password`, `application_passwords`,
+`radius_secret` and `certificates`.
+
+`POST /{uuid}/tokens {label}` returns a random `syn_` token once. Only its digest is
+stored. `DELETE /{uuid}/tokens` revokes all source tokens while preserving state.
+`POST /{uuid}/force-refresh` clears the cookie and increments the source revision.
+`POST /{uuid}/finalise` and `/terminate` require `{revision,confirm:"source-name"}`.
+Finalisation makes entries locally owned; termination soft-deletes them and retains
+provenance. Both permanently retire the source and its tokens. Imported tombstones
+cannot be adopted by a different source or revived through an import.
+
+`GET /api/v1/persons/{uuid}/sync` exposes only the person's own source name, HTTPS
+credential portal and yielded attributes (or null); system administrators can also
+inspect it. The white credentials page displays the configured source portal link.
+
+The separate `/scim/v2` interface accepts **only** a dedicated source bearer token:
+
+- `GET /SyncState` returns `{source,revision,state,entries}`; entries contain only
+  immutable `id`, source `externalId`, `kind` and `deleted`. Maximum 10,000 retained
+  entries per source, including tombstones.
+- `POST /Bulk` accepts up to 1,000 operations and a 2 MiB body. Fields are
+  `schemas:["urn:ietf:params:scim:api:messages:2.0:BulkRequest"]`, `batch_id` UUID,
+  `from_state` exact numeric revision, `to_state` opaque string (64 KiB maximum),
+  and `Operations`. Each operation has `method:PUT|DELETE`, a path `/Users/{uuid}`
+  or `/Groups/{uuid}`, and `data` for PUT. DELETE must omit data.
+- User data requires the core SCIM User schema and immutable `externalId`; supported
+  fields are `userName`, `displayName`, `emails:[{value,primary}]`, `active`, and the
+  `urn:dgp:params:scim:schemas:extension:1.0:Account` object with `legal_name`,
+  `valid_from` and `expires_at`. Group data uses the core Group schema,
+  `displayName` as canonical group name, `members:[{value:UUID}]`, and the
+  `urn:dgp:params:scim:schemas:extension:1.0:Group` object with `description`.
+  Unknown attributes fail validation. PUT replaces supplied attributes and preserves
+  omitted ones. Existing yielded attributes remain untouched by the source.
+
+Every batch is atomic, including its cookie and audit records. New entries are
+created before resolving membership, and references must remain within the same
+source. Local and foreign UUIDs cannot be adopted. Cycles, collisions, stale
+revisions and malformed entries roll back the whole request. An exact batch-UUID
+retry returns its prior committed result; reuse with changed content conflicts.
+Tokens are revalidated even on retries. The response has the SCIM BulkResponse
+schema, batch UUID, new revision and state. Partial-success SCIM bulk mode is not
+supported. Passwords and other secret-bearing SCIM attributes are rejected.
+
+Database guards enforce source ownership across profile, group, membership,
+credential, POSIX, SSH, application-password, network-secret and certificate
+mutations. Yielding authority does not grant the caller new local permissions.
+Authentication failure counters, TOTP replay protection and verified authenticator
+bookkeeping continue to work after enrollment authority is taken back.
+
+CLI: `dgpctl system sync create|list|get`, `generate-token SOURCE LABEL`,
+`destroy-token SOURCE`, `set-yield-attributes SOURCE [ATTRIBUTE ...]`,
+`get-yield-attributes SOURCE`, `set-credential-portal SOURCE [HTTPS_URL]`,
+`get-credential-portal SOURCE`, `force-refresh SOURCE`, and
+`finalise|terminate SOURCE --confirm SOURCE`. Interactive terminal use can instead
+confirm by typing the name at the prompt.
+
+`sync/Dockerfile` packages a one-shot RFC 4533 worker; `sync/compose.yaml` runs it
+periodically. Mount `sync/example.toml`, source bind password and source token
+read-only, with private token/password file modes. It verifies both the DGP HTTPS
+identity and source LDAPS identity, disables referrals, bounds each decoded entry,
+and imports people plus DN-valued groups. It uses entryUUID or nsUniqueId and
+source-namespaced UUIDs, never names as persistent identifiers. `memberUid`-only
+groups are rejected; expose DN-valued membership or adjust the source schema.
+OpenLDAP needs syncprov; 389/FreeIPA needs content synchronization and the retro
+changelog. Configuration changes require force-refresh. The worker stores no local
+checkpoint: it submits the new LDAP cookie only with the completed DGP batch.
+A source error, unsupported object or rejected batch leaves the last good state.
+
+For native 389/FreeIPA sources, set `uuid_attribute="nsUniqueId"`; OpenLDAP and
+389's OpenLDAP-compatibility mode use `"entryUUID"`. Configure the retro changelog
+to retain the deletion identity (`nsuniqueid:targetUniqueId`); merely enabling the
+plugin is insufficient. For example, on the source host:
+
+```sh
+dsconf INSTANCE plugin contentsync enable
+dsconf INSTANCE plugin retro-changelog enable
+dsconf INSTANCE plugin retro-changelog set --attribute nsuniqueid:targetUniqueId
+```
+
+Restart/reload the source according to its plugin instructions. A provider may
+send unchanged entries in a refresh; their immutable DGP identities are retained.
+The worker and RADIUS containers run as UID/GID 10001, which must be able to read
+the mounted private credential files.

@@ -10,7 +10,12 @@ WORKDIR /workspace/dgp
 FROM tools AS build
 # The named context preserves the sibling paths used in Cargo.toml.
 COPY --from=tunnelbana . /workspace/tunnelbana
-COPY . .
+# Only compile inputs invalidate the Rust layer; Python test/source fixtures do not.
+COPY Cargo.toml Cargo.lock ./
+COPY src/ ./src/
+COPY migrations/ ./migrations/
+COPY docs/openapi.json docs/tunnelbana-source.sha256 ./docs/
+COPY web/ ./web/
 RUN sha256sum --quiet -c docs/tunnelbana-source.sha256
 # Copied source timestamps can precede cached artifacts from another build.
 # Refresh local source mtimes so Cargo cannot mistake an older snapshot for

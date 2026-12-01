@@ -1,0 +1,18 @@
+[dgp]
+uri = "https://id.example.com"
+ca = "/data/dgp-ca.crt"
+token_file = "/data/sync-token"
+
+[source]
+uri = "ldaps://ldap.example.com:636"
+ca = "/data/source-ca.crt"
+bind_dn = "cn=dgp-sync,dc=example,dc=com"
+password_file = "/data/source-password"
+base = "dc=example,dc=com"
+filter = "(|(objectClass=inetOrgPerson)(objectClass=groupOfNames))"
+max_entry_bytes = 1048576
+uuid_attribute = "entryUUID"
+# FreeIPA/389: enable the content synchronization and retro changelog plugins.
+# Set uuid_attribute = "nsUniqueId" for native 389/FreeIPA content sync.
+# Use base = "cn=accounts,dc=example,dc=com" and a filter matching the selected
+# posixAccount/groupOfNames entries. The UUID is entryUUID or nsUniqueId.

@@ -21,6 +21,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261201_000010_ldap::Migration),
             Box::new(m20261201_000011_radius::Migration),
             Box::new(m20261201_000012_certificates::Migration),
+            Box::new(m20261201_000013_sync::Migration),
         ]
     }
 }
@@ -354,6 +355,33 @@ mod m20261201_000012_certificates {
         async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
             Err(DbErr::Custom(
                 "certificate migrations are irreversible".into(),
+            ))
+        }
+    }
+}
+
+/// Incoming source authority and atomic import checkpoints.
+mod m20261201_000013_sync {
+    use super::*;
+    /// Register synchronization tables and canonical write guards.
+    pub struct Migration;
+    impl MigrationName for Migration {
+        fn name(&self) -> &str {
+            "m20261201_000013_sync"
+        }
+    }
+    #[async_trait::async_trait]
+    impl MigrationTrait for Migration {
+        async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+            manager
+                .get_connection()
+                .execute_unprepared(include_str!("../migrations/0013_sync.sql"))
+                .await?;
+            Ok(())
+        }
+        async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+            Err(DbErr::Custom(
+                "source authority migrations are irreversible".into(),
             ))
         }
     }

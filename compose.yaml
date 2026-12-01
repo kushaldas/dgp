@@ -88,6 +88,7 @@ services:
     command: [sh, /workspace/dgp/scripts/checks.sh]
 
   tests:
+    init: true
     profiles: [test]
     build:
       context: .

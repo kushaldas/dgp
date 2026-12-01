@@ -1,0 +1,13 @@
+name: dgp-sync
+services:
+  sync:
+    build:
+      context: ..
+      dockerfile: sync/Dockerfile
+    command: [/data/sync.toml, --interval, "60"]
+    volumes:
+      - ./data:/data:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped

@@ -184,6 +184,14 @@ def parser():
     graph = sub.add_parser('graph'); graph.add_argument('format', choices=['mermaid', 'graphviz'])
     schema = sub.add_parser('system').add_subparsers(dest='action', required=True)
     schema.add_parser('download-schema')
+    sync = schema.add_parser('sync').add_subparsers(dest='operation', required=True)
+    sync.add_parser('list')
+    for operation in ['create', 'get', 'generate-token', 'destroy-token', 'set-yield-attributes', 'get-yield-attributes', 'set-credential-portal', 'get-credential-portal', 'force-refresh', 'finalise', 'terminate']:
+        command = sync.add_parser(operation); command.add_argument('source')
+        if operation == 'generate-token': command.add_argument('label')
+        if operation == 'set-yield-attributes': command.add_argument('attributes', nargs='*')
+        if operation == 'set-credential-portal': command.add_argument('portal', nargs='?')
+        if operation in ('finalise', 'terminate'): command.add_argument('--confirm', help='Repeat the source name to confirm the irreversible operation')
     applications = schema.add_parser('application').add_subparsers(dest='operation', required=True)
     applications.add_parser('list')
     for operation in ['create', 'update', 'delete']:
@@ -227,6 +235,30 @@ def parser():
             command.add_argument('group')
             if operation == 'update-claim-map': command.add_argument('values', nargs='+')
     return root
+
+
+def sync_command(client, args):
+    """Use live revisions and explicit names for irreversible source endings."""
+    base = '/api/v1/system/sync'
+    if args.operation == 'list': return client.request('GET', base)
+    if args.operation == 'create': return client.request('POST', base, {'name':args.source})
+    source = next((s for s in client.request('GET', base)['items'] if args.source in (s['name'],s['uuid'])), None)
+    if source is None: raise ApiError('Sync source not found.', 404)
+    endpoint = base + '/' + source['uuid']
+    if args.operation == 'get': return source
+    if args.operation == 'generate-token': return client.request('POST', endpoint+'/tokens', {'label':args.label})
+    if args.operation == 'destroy-token': return client.request('DELETE', endpoint+'/tokens')
+    if args.operation == 'force-refresh': return client.request('POST', endpoint+'/force-refresh')
+    if args.operation in ('finalise', 'terminate'):
+        confirmation = args.confirm
+        if confirmation is None and sys.stdin.isatty():
+            confirmation = input('This permanently ends synchronization. Type '+source['name']+' to confirm: ')
+        if confirmation != source['name']: raise ApiError('Repeat the source name with --confirm to confirm this irreversible operation.')
+        return client.request('POST', endpoint+'/'+args.operation, {'confirm':confirmation,'revision':source['revision']})
+    if args.operation.startswith('get-'): return source[args.operation[4:].replace('-','_')]
+    attributes = args.attributes if args.operation == 'set-yield-attributes' else source['yield_attributes']
+    portal = args.portal if args.operation == 'set-credential-portal' else source['credential_portal']
+    return client.request('PUT', endpoint, {'revision':source['revision'],'yield_attributes':attributes,'credential_portal':portal})
 
 
 def oauth_command(client, args):
@@ -336,6 +368,7 @@ def main(argv=None):
         emit(result, args.output); return
     if args.command == 'system':
         if args.action == 'download-schema': result = client.request('GET','/openapi.json')
+        elif args.action == 'sync': result = sync_command(client, args)
         elif args.action == 'oauth2': result = oauth_command(client, args)
         elif args.action == 'radius':
             current = client.request('GET', '/api/v1/system/radius')

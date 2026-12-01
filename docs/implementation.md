@@ -21,12 +21,12 @@ solely because its foundation exists.
 | 12 SSH | Validated labeled person/service keys, owner/self management, direct/cached host helpers, validity and revocation implemented; OIDC publication implemented; LDAP publication implemented |
 | 13 RADIUS | Dedicated encrypted secrets, self-service/administrative lifecycle, live read-only integration authority, transitive allow groups, ordered VLAN rules, packaged FreeRADIUS PAP/PEAP-MSCHAPv2/EAP-TLS and real packet tests implemented |
 | 14 Replication/HA | Deferred by request; PostgreSQL primary does not implement leaderless peer replication |
-| 15 Directory sync | Pending |
+| 15 Directory sync | Source-scoped SCIM transactions, dedicated tokens, replay/checkpoints, database-enforced attribute authority, yielded credentials, source portal, refresh/finalise/terminate, and verified RFC 4533 OpenLDAP/389 worker implemented; legacy password import remains in the credential work |
 | 16 Declarative entries | Pending; schema migrations are not declarative entry reconciliation |
 | 17 Backup/restore | Deferred by request |
 | 18 Recycle bin | Deferred by request; retain the existing person recycle/inspect/revive behavior needed by account deletion, with no further expansion or automatic purge for now |
 | 19 Maintenance | Explicit schema migration, startup origin/schema checks, database verification, upgrade check, reindex, vacuum and explicit domain rename implemented |
-| 20 Monitoring | Public DB readiness and runtime logging; metrics, OTel and auth-event stream pending |
+| 20 Monitoring | Public DB readiness and runtime logging; OTel and a dedicated JSON auth-denial stream pending |
 | 21 Email | Encrypted transactional queue, dedicated sender leases, metadata administration, retry/retention, verified SMTP/STARTTLS worker, reset delivery, public recovery and verified signup implemented and tested against a real container SMTP sink |
 | 22 Branding | Simple white portal, domain display name, validated static image, local CSS overrides and seasonal preference implemented; per-application images implemented |
 | 23 CLI/API | Python 3.15 client/CLI, instance/session stores, structured account/group/service operations, raw mode, graph output, OpenAPI and local Swagger UI implemented; OIDC administration commands implemented; broader integration commands and OAuth tester pending |
@@ -35,7 +35,7 @@ solely because its foundation exists.
 
 ## Next implementation slices
 
-1. Synchronization authority and declarative entry reconciliation.
+1. Declarative entry reconciliation.
 2. Monitoring, attestation/import credential paths, device enrollment,
    remaining Unix host options, experimental portal administration and CLI tools.
 
