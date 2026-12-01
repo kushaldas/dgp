@@ -48,3 +48,6 @@ pub mod attestation;
 
 /// Verified, bounded HTTPS for relying-party integrations.
 pub mod outbound;
+
+/// Explicit inbound OpenID provider trust and subject-bound credentials.
+pub mod federation;

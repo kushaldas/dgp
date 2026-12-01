@@ -878,12 +878,13 @@ async fn commit(state: web::Data<AppState>, token: EditToken) -> Result<HttpResp
         let id: Uuid = row.try_get("", "id")?;
         if !edit.staged.remove.contains(&id) {
             count += 1;
-            usable |= crate::attestation::permitted(
+            let permitted = crate::attestation::permitted(
                 &row.try_get::<String>("", "kind")?,
                 &row.try_get("", "material")?,
                 &policy,
                 &trust,
             );
+            usable |= permitted && crate::federation::available(&tx, id).await?;
         }
     }
     for addition in &edit.staged.add {

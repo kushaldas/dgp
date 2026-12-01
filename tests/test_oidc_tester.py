@@ -125,8 +125,10 @@ def test_oidc_tester_real_browser(api, anonymous, browser, base_url, person, tmp
 
 class Provider:
     """An independent TLS OP using cryptography, with deliberately selectable defects."""
-    def __init__(self, mode):
+    def __init__(self, mode, issuer=ISSUER, bind="127.0.0.1"):
         self.mode = mode
+        self.issuer, self.bind = issuer, bind
+        self.subject = "independent-subject"
         self.key = ec.generate_private_key(ec.SECP256R1())
         self.parameters = None
         self.calls = []
@@ -136,7 +138,7 @@ class Provider:
 
     def token(self):
         now = int(time.time())
-        claims = dict(iss=ISSUER, aud='tester', sub='independent-subject', iat=now,
+        claims = dict(iss=self.issuer, aud='tester', sub=self.subject, iat=now, auth_time=now,
                       exp=now + 120, nonce=self.parameters['nonce'][0],
                       at_hash=b64(hashlib.sha256(ACCESS.encode()).digest()[:16]),
                       c_hash=b64(hashlib.sha256(CODE.encode()).digest()[:16]))
@@ -144,6 +146,10 @@ class Provider:
                    'issuer': ('iss', 'https://other.invalid'), 'expired': ('exp', now - 60),
                    'future': ('nbf', now + 60), 'at_hash': ('at_hash', 'wrong-hash'),
                    'c_hash': ('c_hash', 'wrong-hash')}
+        if self.mode == 'stale_auth': claims['auth_time'] = now - 600
+        if self.mode == 'missing_auth': claims.pop('auth_time')
+        if self.mode == 'wrong_subject': claims['sub'] = 'another-person'
+        if self.mode == 'remote_roles': claims.update(groups=['system_admins'], acr='mfa', amr=['pwd','otp'])
         if self.mode in changes:
             name, value = changes[self.mode]
             claims[name] = value
@@ -174,7 +180,7 @@ class Provider:
                 provider.calls.append(self.path.split('?')[0])
                 if self.path == '/.well-known/openid-configuration':
                     if provider.mode == 'redirect':
-                        return self.send({}, 307, ISSUER + '/leaked')
+                        return self.send({}, 307, provider.issuer + '/leaked')
                     if provider.mode == 'large':
                         return self.send({'padding': 'x' * (1024 * 1024)})
                     if provider.mode == 'large_stream':
@@ -188,9 +194,9 @@ class Provider:
                         except (BrokenPipeError, ConnectionResetError):
                             pass
                         return
-                    return self.send(dict(issuer=ISSUER, authorization_endpoint=ISSUER + '/authorize',
-                        token_endpoint=ISSUER + '/token', jwks_uri=ISSUER + '/keys',
-                        userinfo_endpoint=ISSUER + '/userinfo', response_types_supported=['code'],
+                    return self.send(dict(issuer=provider.issuer, authorization_endpoint=provider.issuer + '/authorize',
+                        token_endpoint=provider.issuer + '/token', jwks_uri=provider.issuer + '/keys',
+                        userinfo_endpoint=provider.issuer + '/userinfo', response_types_supported=['code'],
                         subject_types_supported=['public'], id_token_signing_alg_values_supported=['ES256'],
                         token_endpoint_auth_methods_supported=['client_secret_basic'],
                         code_challenge_methods_supported=['S256'], authorization_response_iss_parameter_supported=True))
@@ -202,7 +208,7 @@ class Provider:
                     provider.parameters = parse_qs(urlsplit(self.path).query)
                     p = provider.parameters
                     return self.send({}, 302, p['redirect_uri'][0] + '?' + urlencode(
-                        {'state': p['state'][0], 'code': CODE, 'iss': ISSUER}))
+                        {'state': p['state'][0], 'code': CODE, 'iss': provider.issuer}))
                 self.send({}, 404)
 
             def do_POST(self):
@@ -212,24 +218,24 @@ class Provider:
                     if self.path == '/token':
                         assert self.headers['Authorization'] == 'Basic ' + base64.b64encode(('tester:' + SECRET).encode()).decode()
                         assert form['grant_type'] == ['authorization_code']
-                        assert form['redirect_uri'] == [CALLBACK] and form['code'] == [CODE]
+                        assert form['redirect_uri'] == provider.parameters['redirect_uri'] and form['code'] == [CODE]
                         assert b64(hashlib.sha256(form['code_verifier'][0].encode()).digest()) == provider.parameters['code_challenge'][0]
                         if provider.mode == 'concurrent':
                             provider.token_entered.set()
                             assert provider.release_token.wait(10)
                         if provider.mode == 'token_redirect':
-                            return self.send({}, 307, ISSUER + '/leaked')
+                            return self.send({}, 307, provider.issuer + '/leaked')
                         return self.send(dict(access_token=ACCESS, id_token=provider.token(),
                                               token_type='Bearer', scope='openid profile'))
                     if self.path == '/userinfo':
                         assert self.headers['Authorization'] == 'Bearer ' + ACCESS
-                        return self.send({'sub': 'another-person' if provider.mode == 'userinfo' else 'independent-subject'})
+                        return self.send({'sub': 'another-person' if provider.mode == 'userinfo' else provider.subject})
                 except Exception as error:
                     provider.errors.append(type(error).__name__)
                     return self.send({}, 400)
                 self.send({}, 404)
 
-        self.server = ThreadingHTTPServer(('127.0.0.1', 9444), Handler)
+        self.server = ThreadingHTTPServer((self.bind, 9444), Handler)
         self.server.daemon_threads = True
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain('/run/dgp/server.crt', '/run/dgp/server.key')

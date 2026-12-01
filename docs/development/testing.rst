@@ -82,3 +82,14 @@ The manual has its own uv project and isolated image::
 
 It runs Sphinx with warnings as errors and checks generated HTML links. See
 :doc:`documentation`; it does not start application or database containers.
+
+Inbound federation acceptance
+-----------------------------
+
+``tests/test_federation.py`` uses an independent signed TLS provider reachable
+through the test service alias. The main Compose test invocation uses
+``--use-aliases`` and the disposable CA covers that hostname. Cases exercise
+subject/cookie binding, invalid claims and signatures, concurrent callbacks, live
+authority withdrawal during outbound calls, fresh step-up, source ownership,
+persistent limits, private CLI inputs, experimental enrollment and downstream
+browser OAuth continuation. No provider token or user secret is a test artifact.

@@ -34,7 +34,7 @@ docker compose up -d --wait app
 # Precreate only the collector's output file with its container UID.
 docker compose --profile test run --rm --no-deps --entrypoint sh tests -c 'touch /data/migrations.d/otel-traces.jsonl && chown 10001:10001 /data/migrations.d/otel-traces.jsonl'
 docker compose --profile test up -d telemetry
-docker compose --profile test run --rm tests
+docker compose --profile test run --rm --use-aliases tests
 docker compose --profile test run --rm home-tests
 for distro in ubuntu fedora almalinux; do
     docker compose --profile test run --rm "unix-$distro-tests"

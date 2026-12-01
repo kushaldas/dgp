@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import stat
 import tempfile
 import tomllib
 from urllib.parse import quote
@@ -235,6 +236,7 @@ def parser():
                 command = credentials.add_parser(operation); command.add_argument('entry'); command.add_argument('--ttl', type=int, default=3600)
                 if operation == 'send-reset-token': command.add_argument('--mail')
             credentials.add_parser('use-reset-token', help='Enter the token privately')
+            federated = credentials.add_parser('enroll-federated'); federated.add_argument('entry'); federated.add_argument('provider'); federated.add_argument('label'); federated.add_argument('--subject-file')
             imported = credentials.add_parser('import-password'); imported.add_argument('entry'); imported.add_argument('hash_file', help='Encoded hash file, or - for stdin')
             radius = commands.add_parser('radius').add_subparsers(dest='operation', required=True)
             for operation in ['generate-secret','show-secret','delete-secret']:
@@ -323,6 +325,14 @@ def parser():
     for operation in ['get','mark-as-sent','resend']:
         queue.add_parser(operation).add_argument('message')
     test_mail = queue.add_parser('send-test-message'); test_mail.add_argument('entry'); test_mail.add_argument('--mail')
+    federation = schema.add_parser('federation').add_subparsers(dest='operation', required=True)
+    federation.add_parser('list')
+    for operation in ['get','create','update','delete']:
+        command = federation.add_parser(operation); command.add_argument('provider')
+        if operation in ('create','update'):
+            command.add_argument('config_file', help='JSON provider config without a secret'); command.add_argument('--secret-file', help='Private UTF-8 client secret file')
+        if operation in ('update','delete'): command.add_argument('--revision', type=int, required=True)
+        if operation == 'update': command.add_argument('--rediscover', action='store_true')
     oauth = schema.add_parser('oauth2').add_subparsers(dest='operation', required=True)
     oauth.add_parser('list')
     for operation in ['create', 'create-public']:
@@ -362,6 +372,35 @@ def feature_command(client, args):
     current = client.request('GET', mail_path)
     current['allow_signup' if args.feature == 'account_signup_feature' else 'allow_account_recovery'] = args.operation == 'enable'
     return client.request('PUT', mail_path, current)
+
+
+def private_text(path, limit):
+    """Read private bounded text without putting provider secrets in argv or diagnostics."""
+    with open(path, 'rb') as stream:
+        metadata = os.fstat(stream.fileno())
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & 0o077:
+            raise ApiError('Secret and subject files must be private regular files (mode 0600 or 0400).')
+        value = stream.read(limit + 3)
+    try: value = value.decode('utf-8').rstrip('\r\n')
+    except UnicodeError: raise ApiError('Private text must be UTF-8.') from None
+    if not value or len(value.encode('utf-8')) > limit: raise ApiError('Private text has an invalid length.')
+    return value
+
+
+def federation_command(client, args):
+    """Trust configuration requires explicit revisions and keeps client secrets write-only."""
+    base = '/api/v1/system/federation'
+    if args.operation == 'list': return client.request('GET', base)
+    endpoint = base + '/' + quote(args.provider, safe='')
+    if args.operation == 'get': return client.request('GET', endpoint)
+    if args.operation == 'delete': return client.request('DELETE', endpoint + '?revision=' + str(args.revision))
+    with open(args.config_file, 'rb') as stream: raw = stream.read(16385)
+    if len(raw) > 16384: raise ApiError('Provider configuration exceeds 16 KiB.')
+    body = {'config':json.loads(raw)}
+    if args.secret_file: body['secret'] = private_text(args.secret_file, 4096)
+    if args.operation == 'create': body['name'] = args.provider
+    else: body.update(revision=args.revision, rediscover=args.rediscover)
+    return client.request('POST' if args.operation == 'create' else 'PUT', base if args.operation == 'create' else endpoint, body)
 
 
 def sync_command(client, args):
@@ -665,6 +704,7 @@ def main(argv=None):
         elif args.action == 'entries': result = client.request('POST', '/api/v1/system/entries/reload')
         elif args.action == 'sync': result = sync_command(client, args)
         elif args.action == 'oauth2': result = oauth_command(client, args)
+        elif args.action == 'federation': result = federation_command(client, args)
         elif args.action == 'radius':
             current = client.request('GET', '/api/v1/system/radius')
             result = current if args.operation == 'show' else client.request('PUT', '/api/v1/system/radius', {'revision':current['revision'],'config':json.loads(Path(args.data_file).read_text())})
@@ -765,6 +805,12 @@ def main(argv=None):
         emit(result, args.output); return
     if args.action == 'set-mail':
         emit(client.request('PATCH', target + '?revision=' + str(item['revision']), {'mail':args.addresses}), args.output); return
+    if args.action == 'credential' and args.operation == 'enroll-federated':
+        providers = client.request('GET', '/api/v1/federation/providers')
+        provider = next((value for value in providers if args.provider in (value['name'],value['uuid'])), None)
+        if provider is None: raise ApiError('Enabled provider not found.', 404)
+        subject = private_text(args.subject_file, 255) if args.subject_file else getpass.getpass('Provider subject identifier: ')
+        emit(client.request('POST', target + '/credentials/federated', {'provider':provider['uuid'],'subject':subject,'label':args.label}), args.output); return
     if args.action == 'credential' and args.operation == 'softlock-reset':
         emit(client.request('POST', target + '/softlock-reset'), args.output); return
     if args.action in ('update', 'validity', 'manager'):

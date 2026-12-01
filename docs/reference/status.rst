@@ -28,8 +28,8 @@ Implemented feature areas
      - Staged passkeys/MFA, edits/recovery, attestation, application/Unix/RADIUS/SSH/certificate credentials, breach tooling and portable machine hash imports.
      - Primary legacy import and source transfer retain single-factor assurance; portable TPM-hash transfer is not supported.
    * - 04 Authentication
-     - Read-only sessions, same-credential write windows, live revocation, signup/recovery and reciprocal identity verification.
-     - Inbound federation pending.
+     - Read-only sessions, same-credential write windows, live revocation, signup/recovery, reciprocal identity verification and explicit inbound federation.
+     - External proofs satisfy only the Any credential class.
    * - 05 Policy
      - Strict composition, credential floors, expiry/search limits, explicit fallback and live manufacturer/model restrictions.
      - Policy does not imply unimplemented credential types.
@@ -44,7 +44,7 @@ Implemented feature areas
      - Advanced operations remain CLI/API.
    * - 09 OAuth/OIDC
      - Per-client issuers, code/PKCE, consent, refresh/revocation, claims, keys, service grants and session-bound device authorization.
-     - Inbound federation pending; HTTPS OAuth tester available.
+     - Explicit inbound trust and HTTPS OAuth tester available; external logout does not end local sessions.
    * - 10 LDAP
      - TLS-only read/search/compare/bind, application passwords and reduced live views.
      - No writes, StartTLS, SASL or paged-search control.

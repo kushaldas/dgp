@@ -126,3 +126,13 @@ change that assurance. Enroll a passkey or password/TOTP credential when require
 by policy. The staged editor permits label changes, removal and a strong password
 replacement; replacements require at least 15 characters and all normal checks.
 Recovery codes are available only for MFA credentials.
+
+External credentials
+--------------------
+
+An account administrator can enroll an external OpenID Provider subject for your
+existing account. Select that credential at sign-in to continue in the browser.
+External authentication satisfies only the ``any`` credential policy. It does not
+inherit remote administrator roles or MFA claims. Rename or remove it through
+ordinary credential editing; changing its provider or subject requires new
+enrollment. See :doc:`../integrations/oidc` for setup and session behavior.

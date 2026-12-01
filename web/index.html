@@ -49,6 +49,13 @@
             <div id="admin-oauth-fields"><label for="admin-landing">Application landing URL</label><input id="admin-landing" type="url"><label for="admin-redirects">Redirect URLs</label><textarea id="admin-redirects" rows="3"></textarea><small>One exact redirect URL per line.</small><label><input id="admin-public" type="checkbox"> Public client</label></div>
             <button id="admin-save" class="primary">Save entry</button>
           </fieldset></form>
+          <form id="federation-enrollment" hidden><fieldset id="federation-fields">
+            <h3>Enroll external sign-in</h3><p>Use the exact subject identifier supplied by the provider administrator.</p>
+            <label for="federation-provider">Provider</label><select id="federation-provider" required></select>
+            <label for="federation-subject">Provider subject identifier</label><input id="federation-subject" required maxlength="255" autocomplete="off">
+            <label for="federation-label">Credential label</label><input id="federation-label" required maxlength="128">
+            <button id="federation-enroll">Enroll external account</button>
+          </fieldset></form>
           <div id="admin-delete-area" hidden><p>Deletion removes this entry from the active directory.</p><label for="admin-delete-name">Type the entry name to delete it</label><input id="admin-delete-name" autocomplete="off"><button id="admin-delete">Delete entry</button></div>
         </section>
       </fieldset></section>

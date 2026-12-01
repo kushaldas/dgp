@@ -31,6 +31,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261201_000020_legacy_unix_passwords::Migration),
             Box::new(m20261201_000021_legacy_primary_passwords::Migration),
             Box::new(m20261201_000022_oauth_device::Migration),
+            Box::new(m20261201_000023_inbound_federation::Migration),
         ]
     }
 }
@@ -638,6 +639,33 @@ mod m20261201_000022_oauth_device {
         async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
             Err(DbErr::Custom(
                 "device grant migrations are irreversible".into(),
+            ))
+        }
+    }
+}
+
+/// Explicit upstream trust and browser-bound authentication proofs.
+mod m20261201_000023_inbound_federation {
+    use super::*;
+    /// Register inbound providers, credentials and single-use ceremonies.
+    pub struct Migration;
+    impl MigrationName for Migration {
+        fn name(&self) -> &str {
+            "m20261201_000023_inbound_federation"
+        }
+    }
+    #[async_trait::async_trait]
+    impl MigrationTrait for Migration {
+        async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+            manager
+                .get_connection()
+                .execute_unprepared(include_str!("../migrations/0023_inbound_federation.sql"))
+                .await?;
+            Ok(())
+        }
+        async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+            Err(DbErr::Custom(
+                "inbound trust migrations are irreversible".into(),
             ))
         }
     }

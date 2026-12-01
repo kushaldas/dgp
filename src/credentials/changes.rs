@@ -48,7 +48,7 @@ async fn current(
     }
     let row = sql::one(tx,"SELECT kind,material FROM credential WHERE id=$1 AND person_id=$2 AND revoked_at IS NULL FOR UPDATE",vec![id.into(),edit.person.into()]).await?.ok_or(ApiError::NotFound)?;
     let kind: String = row.try_get("", "kind")?;
-    let field = if matches!(kind.as_str(), "mfa" | "password") {
+    let field = if matches!(kind.as_str(), "mfa" | "password" | "federated") {
         "primary_password"
     } else {
         "passkeys"

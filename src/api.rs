@@ -123,6 +123,7 @@ fn configure_routes(routes: &mut web::ServiceConfig) {
     routes
         .configure(crate::schema::configure)
         .configure(crate::oidc::protocol_routes)
+        .configure(crate::federation::protocol_routes)
         .route("/status", web::get().to(status))
         .route("/branding", web::get().to(crate::system::branding))
         .route(
@@ -164,6 +165,7 @@ fn configure_routes(routes: &mut web::ServiceConfig) {
                 .configure(crate::identify::configure)
                 .configure(crate::attestation::configure)
                 .configure(crate::login::configure)
+                .configure(crate::federation::configure)
                 .configure(crate::services::configure)
                 .configure(crate::unix::configure)
                 .configure(crate::applications::configure)

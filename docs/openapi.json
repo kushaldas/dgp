@@ -1603,7 +1603,7 @@
     },
     "/api/v1/auth/start": {
       "post": {
-        "summary": "Begin login or same-credential step-up",
+        "summary": "Begin login or same-credential step-up; federated step returns challenge.authorization_url",
         "operationId": "post__api_v1_auth_start",
         "responses": {
           "200": {
@@ -1623,6 +1623,9 @@
           },
           "503": {
             "description": "Directory unavailable"
+          },
+          "429": {
+            "description": "External login limit reached; wait Retry-After seconds"
           }
         },
         "tags": [
@@ -1650,6 +1653,9 @@
                   "reauth": {
                     "type": "boolean",
                     "default": false
+                  },
+                  "continuation": {
+                    "$ref": "#/components/schemas/FederationContinuation"
                   }
                 },
                 "required": [
@@ -1659,6 +1665,381 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/system/federation": {
+      "get": {
+        "summary": "List inbound providers; idm_oauth2_client_admins required",
+        "operationId": "get__api_v1_system_federation",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ]
+      },
+      "post": {
+        "summary": "Discover and register inbound trust; elevated idm_oauth2_client_admins required",
+        "operationId": "post__api_v1_system_federation",
+        "responses": {
+          "201": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9_.-]{1,64}$"
+                  },
+                  "config": {
+                    "$ref": "#/components/schemas/FederationConfig"
+                  },
+                  "secret": {
+                    "type": "string",
+                    "writeOnly": true,
+                    "minLength": 1,
+                    "maxLength": 4096
+                  }
+                },
+                "required": [
+                  "name",
+                  "config"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/system/federation/{name}": {
+      "get": {
+        "summary": "Inspect public provider settings and revision; never returns secret",
+        "operationId": "get__api_v1_system_federation_name",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "put": {
+        "summary": "Replace trust and revoke bound sessions; issuer, client_id and type are immutable",
+        "operationId": "put__api_v1_system_federation_name",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "config": {
+                    "$ref": "#/components/schemas/FederationConfig"
+                  },
+                  "secret": {
+                    "type": "string",
+                    "writeOnly": true,
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "rediscover": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                },
+                "required": [
+                  "revision",
+                  "config"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Withdraw provider trust and revoke bound sessions",
+        "operationId": "delete__api_v1_system_federation_name",
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/federation/providers": {
+      "get": {
+        "summary": "Minimal enabled-provider directory for idm_oauth2_account_admins",
+        "operationId": "get__api_v1_federation_providers",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "federation"
+        ]
+      }
+    },
+    "/api/v1/persons/{id}/credentials/federated": {
+      "post": {
+        "summary": "Enroll explicit subject; elevated idm_oauth2_account_admins and source ownership required",
+        "operationId": "post__api_v1_persons_id_credentials_federated",
+        "responses": {
+          "201": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "persons"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "subject": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255,
+                    "writeOnly": true,
+                    "description": "Exact printable ASCII OIDC subject, never email matching."
+                  },
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  }
+                },
+                "required": [
+                  "provider",
+                  "subject",
+                  "label"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/federation/callback": {
+      "get": {
+        "summary": "Consume browser-bound external proof and redirect to fixed local continuation",
+        "operationId": "get__api_v1_federation_callback",
+        "responses": {
+          "303": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Generic HTML sign-in failure; start a new ceremony"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "federation"
+        ],
+        "security": []
       }
     },
     "/api/v1/auth/totp": {
@@ -8962,6 +9343,75 @@
         },
         "required": [
           "error"
+        ]
+      },
+      "FederationContinuation": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "route": {
+            "type": "string",
+            "enum": [
+              "portal",
+              "admin",
+              "device",
+              "oauth"
+            ],
+            "default": "portal"
+          },
+          "oauth_flow": {
+            "type": "string",
+            "maxLength": 8192,
+            "description": "Existing opaque browser-bound OAuth login flow; required for route oauth."
+          }
+        },
+        "required": []
+      },
+      "FederationConfig": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "issuer": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 2048
+          },
+          "client_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "public": {
+            "type": "boolean",
+            "default": false
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true
+          },
+          "legacy_crypto": {
+            "type": "boolean",
+            "default": false,
+            "description": "Require RS256 instead of ES256."
+          },
+          "ca_pem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 8192,
+            "description": "Optional additional PEM CA trust; never a filesystem path."
+          }
+        },
+        "required": [
+          "display_name",
+          "issuer",
+          "client_id"
         ]
       },
       "OAuthConfig": {

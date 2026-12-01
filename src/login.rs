@@ -67,6 +67,7 @@ struct Start {
     credential: Option<Uuid>,
     #[serde(default)]
     reauth: bool,
+    continuation: Option<crate::federation::Continuation>,
 }
 
 /// Start a bounded server-held challenge, optionally bound to the existing session.
@@ -111,7 +112,10 @@ async fn start(
     let mut available = Vec::new();
     for row in rows {
         let kind: String = row.try_get("", "kind")?;
-        if crate::attestation::permitted(&kind, &row.try_get("", "material")?, &policy, &trust) {
+        if crate::attestation::permitted(&kind, &row.try_get("", "material")?, &policy, &trust)
+            && (kind != "federated"
+                || crate::federation::available(&tx, row.try_get("", "id")?).await?)
+        {
             available.push(row);
         }
     }
@@ -130,6 +134,18 @@ async fn start(
         return Err(ApiError::Unauthorized);
     }
     let kind: String = row.try_get("", "kind")?;
+    if kind == "federated" {
+        return crate::federation::begin(
+            tx,
+            &request,
+            &state,
+            person,
+            id,
+            reauth,
+            input.continuation.clone(),
+        )
+        .await;
+    }
     let (step, challenge, stored) = if kind == "mfa" {
         ("totp", Value::Null, Value::Null)
     } else if kind == "password" {
@@ -578,4 +594,32 @@ async fn complete_bootstrap(
     .await?;
     tx.commit().await?;
     Ok(HttpResponse::NoContent().finish())
+}
+
+/// Reuse ordinary session issuance after a consumed, independently verified remote proof.
+/// The federation caller rechecks provider, credential, policy and original session first.
+pub(crate) async fn complete_federation(
+    tx: DatabaseTransaction,
+    state: &AppState,
+    person: Uuid,
+    credential: Uuid,
+    reauth: Option<Uuid>,
+    material: Value,
+    hash: String,
+) -> Result<HttpResponse, ApiError> {
+    success(
+        tx,
+        state,
+        Challenge {
+            hash,
+            person,
+            credential,
+            reauth,
+            state: Value::Null,
+            material,
+            kind: "federated".into(),
+            last_totp: -1,
+        },
+    )
+    .await
 }

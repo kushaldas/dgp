@@ -50,7 +50,22 @@ route('/groups/{id}/policy','put','Set complete explicit policy','Policy',revisi
 route('/groups/{id}/policy','delete','Remove explicit policy',revision=True)
 for field in ['memberof','policy']:
  route('/entries/{id}/'+field,'get','Read effective '+field)
-route('/auth/start','post','Begin login or same-credential step-up',obj({'name':text,'credential':{'type':['string','null'],'format':'uuid'},'reauth':{'type':'boolean','default':False}},['name']),public=True)
+schemas['FederationContinuation']=obj({'route':{'type':'string','enum':['portal','admin','device','oauth'],'default':'portal'},'oauth_flow':{'type':'string','maxLength':8192,'description':'Existing opaque browser-bound OAuth login flow; required for route oauth.'}})
+route('/auth/start','post','Begin login or same-credential step-up; federated step returns challenge.authorization_url',obj({'name':text,'credential':{'type':['string','null'],'format':'uuid'},'reauth':{'type':'boolean','default':False},'continuation':{'$ref':'#/components/schemas/FederationContinuation'}},['name']),public=True)
+paths['/api/v1/auth/start']['post']['responses']['429']={'description':'External login limit reached; wait Retry-After seconds'}
+schemas['FederationConfig']=obj({'display_name':{'type':'string','minLength':1,'maxLength':256},'issuer':{'type':'string','format':'uri','maxLength':2048},'client_id':{'type':'string','minLength':1,'maxLength':256},'public':{'type':'boolean','default':False},'enabled':{'type':'boolean','default':True},'legacy_crypto':{'type':'boolean','default':False,'description':'Require RS256 instead of ES256.'},'ca_pem':{'type':['string','null'],'maxLength':8192,'description':'Optional additional PEM CA trust; never a filesystem path.'}},['display_name','issuer','client_id'])
+federation_config={'$ref':'#/components/schemas/FederationConfig'}
+federation_secret={'type':'string','writeOnly':True,'minLength':1,'maxLength':4096}
+route('/system/federation','get','List inbound providers; idm_oauth2_client_admins required')
+route('/system/federation','post','Discover and register inbound trust; elevated idm_oauth2_client_admins required',obj({'name':{'type':'string','pattern':'^[a-z0-9_.-]{1,64}$'},'config':federation_config,'secret':federation_secret},['name','config']),status='201')
+route('/system/federation/{name}','get','Inspect public provider settings and revision; never returns secret')
+route('/system/federation/{name}','put','Replace trust and revoke bound sessions; issuer, client_id and type are immutable',obj({'revision':{'type':'integer','minimum':1},'config':federation_config,'secret':federation_secret,'rediscover':{'type':'boolean','default':False}},['revision','config']))
+route('/system/federation/{name}','delete','Withdraw provider trust and revoke bound sessions',revision=True,status='204')
+route('/federation/providers','get','Minimal enabled-provider directory for idm_oauth2_account_admins')
+route('/persons/{id}/credentials/federated','post','Enroll explicit subject; elevated idm_oauth2_account_admins and source ownership required',obj({'provider':uuid,'subject':{'type':'string','minLength':1,'maxLength':255,'writeOnly':True,'description':'Exact printable ASCII OIDC subject, never email matching.'},'label':{'type':'string','minLength':1,'maxLength':128}},['provider','subject','label']),status='201')
+route('/federation/callback','get','Consume browser-bound external proof and redirect to fixed local continuation',public=True,status='303')
+paths['/federation/callback']=paths.pop('/api/v1/federation/callback')
+paths['/federation/callback']['get']['responses']['401']={'description':'Generic HTML sign-in failure; start a new ceremony'}
 for path,prop in [('totp','code'),('password','password')]:
  route('/auth/'+path,'post','Continue server-held authentication challenge',obj({prop:{'type':'string','writeOnly':True}},[prop]),public=True)
 route('/auth/passkey','post','Complete WebAuthn assertion',{'type':'object','description':'WebAuthn PublicKeyCredential response; challenge state stays on the server.'},public=True)

@@ -47,6 +47,8 @@ Common capabilities
      - Domain settings and supported domain operations.
    * - ``idm_oauth2_admins`` / ``idm_application_admins``
      - Manage OIDC clients / scoped LDAP password applications.
+   * - ``idm_oauth2_client_admins`` / ``idm_oauth2_account_admins``
+     - Configure inbound provider trust / enroll external account subjects.
    * - ``idm_unix_admins``
      - Manage POSIX identities and legacy machine-password imports.
    * - ``idm_unix_authentication_read``

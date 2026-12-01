@@ -22,7 +22,8 @@ RADIUS and mail delivery each require their specific service-token class.
 
 Browser cookies are host-only, Secure and HttpOnly. The named session uses
 SameSite=Lax for top-level application redirects; authentication/flow cookies use
-Strict. Browser authentication ceremonies check the configured origin. Clients
+Strict, except the dedicated inbound-federation cookie, which uses Lax for the
+external provider callback. Browser authentication ceremonies check the configured origin. Clients
 must preserve challenge cookies through multi-step authentication and never invent
 credential strength or subject claims.
 

@@ -15,7 +15,7 @@ openssl req -x509 -newkey rsa:3072 -nodes -days 30 \
     -addext 'keyUsage=critical,keyCertSign,cRLSign' >/dev/null 2>&1
 for service in server db; do
     if [ "$service" = server ]; then
-        names='DNS:app,DNS:telemetry,DNS:localhost,IP:127.0.0.1'
+        names='DNS:app,DNS:telemetry,DNS:tests,DNS:localhost,IP:127.0.0.1'
     else
         names='DNS:db'
     fi

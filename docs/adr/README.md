@@ -38,3 +38,5 @@
 | [0034](0034-single-factor-primary-password-migration.md) | Primary password migration with honest single-factor assurance | Accepted |
 
 - [0035: Session-bound OAuth device authorization](0035-session-bound-oauth-device-authorization.md) - accepted.
+
+- [0038: Explicit inbound federation](0038-inbound-federation.md) - accepted.

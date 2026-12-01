@@ -209,3 +209,16 @@ The domain spellings ``set-ldap-basedn``, ``set-ldap-allow-unix-password-bind`` 
 For public OAuth clients, ``disable-localhost-redirects`` restores HTTPS-only
 registration after any HTTP loopback redirects have been removed.
 ``DGP_DEBUG=true`` enables the same credential-omitting diagnostics as ``--debug``.
+
+Inbound federation
+------------------
+
+``system federation list|get|create|update|delete`` manages explicit inbound trust.
+Creation and replacement read complete JSON configuration files; private
+``--secret-file`` input keeps secrets out of command arguments. Updates require
+``--revision`` and optionally ``--rediscover``.
+
+``person credential enroll-federated ENTRY PROVIDER LABEL`` binds an existing
+person to an exact external subject, prompted privately or supplied through an
+owner-only ``--subject-file``. ``PROVIDER`` accepts its name or UUID. Browser
+federation is documented in :doc:`../integrations/oidc`.

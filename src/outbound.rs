@@ -10,6 +10,21 @@ const MAX_BODY: usize = 1024 * 1024;
 /// Construct a protocol client, optionally extending normal trust with a PEM CA bundle.
 /// The CA path is operator configuration, never a request-controlled filename.
 pub fn client(ca_file: Option<&Path>) -> anyhow::Result<Arc<dyn HttpClient>> {
+    let bytes = if let Some(path) = ca_file {
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)?
+            .take(65537)
+            .read_to_end(&mut bytes)?;
+        Some(bytes)
+    } else {
+        None
+    };
+    client_with_ca_pem(bytes.as_deref())
+}
+
+/// Construct the same bounded client from public CA material supplied by a trust administrator.
+/// No request-selected local path is opened by this variant.
+pub fn client_with_ca_pem(ca_pem: Option<&[u8]>) -> anyhow::Result<Arc<dyn HttpClient>> {
     let mut builder = reqwest::Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
@@ -17,13 +32,9 @@ pub fn client(ca_file: Option<&Path>) -> anyhow::Result<Arc<dyn HttpClient>> {
         .read_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(10))
         .user_agent(concat!("dgp/", env!("CARGO_PKG_VERSION")));
-    if let Some(path) = ca_file {
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)?
-            .take(65537)
-            .read_to_end(&mut bytes)?;
+    if let Some(bytes) = ca_pem {
         anyhow::ensure!(bytes.len() <= 65536, "CA bundle exceeds 64 KiB");
-        let roots = reqwest::Certificate::from_pem_bundle(&bytes)?;
+        let roots = reqwest::Certificate::from_pem_bundle(bytes)?;
         anyhow::ensure!(
             !roots.is_empty() && roots.len() <= 32,
             "CA bundle must contain 1 to 32 certificates"

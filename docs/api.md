@@ -1289,3 +1289,40 @@ maximum of 4096 names. Invalid input or overflow rolls back the entire delta.
 Success returns 204. Concurrent disjoint deltas preserve each other's work.
 Intrinsic reserved names remain independent of this configurable set. GET and
 explicit full-replacement PUT keep their existing contracts.
+
+## Inbound federation
+
+`GET/POST /api/v1/system/federation` and `GET/PUT/DELETE /api/v1/system/federation/{name}`
+require `idm_oauth2_client_admins`, with a live write window for mutations. Creation
+takes `{name,config,secret?}`; replacement takes `{revision,config,secret?,rediscover?}`;
+deletion takes query `revision`. Config requires `display_name`, HTTPS `issuer`,
+`client_id`; optional `public=false`, `enabled=true`, `legacy_crypto=false`, `ca_pem`.
+Confidential creation requires secret; public configurations prohibit it. Issuer,
+client ID and type are immutable. Discovery is pinned, ES256 by default or explicit
+RS256, code and S256 required. At most 32 active providers. Responses contain
+uuid/name/revision/config/has_secret/redirect_uri, never secret or raw metadata.
+Updates and deletion revoke provider-bound sessions and cancel pending ceremonies.
+
+`GET /api/v1/federation/providers` exposes only enabled provider UUID/name/display
+name/issuer to `idm_oauth2_account_admins`. `POST /api/v1/persons/{id}/credentials/federated`
+takes `{provider:UUID,subject,label}` and requires that elevated role; high-privilege
+targets additionally require people administration. Subject is exact printable ASCII
+1..255 bytes, label 1..128 bytes. Source-owned `primary_password` and live credential
+policy are enforced. The response is credential metadata; the raw subject is stored
+only as a provider-bound keyed digest. Unique active provider/subject bindings
+prevent linking the same remote identity to another person.
+
+`POST /api/v1/auth/start` accepts optional `continuation:{route,oauth_flow?}` with
+route portal/admin/device/oauth. OAuth requires an existing opaque browser-bound
+flow, at most 8192 base64url/dot characters. External selection returns
+`{step:"federated",credential,challenge:{authorization_url}}` and a five-minute
+Secure/HttpOnly/Lax browser cookie. Limits are 10 starts per credential, 60 per actual
+socket peer and 600 globally per minute; 429 includes Retry-After 60. At most eight
+pending attempts per credential. `GET /federation/callback` accepts provider query
+parameters and the browser cookie; success sets an ordinary local session cookie
+and returns 303 to a fixed local continuation, with no JSON bearer. Failure is a
+generic no-store HTML 401. Claims, nonce, issuer, audience, hashes, signature, time
+and UserInfo subject are checked. Local authority is rechecked after remote calls.
+Step-up binds the original session/credential and requires fresh signed auth_time.
+External proof satisfies only policy `any`; remote roles/MFA claims confer nothing.
+Provider logout does not automatically revoke DGP sessions.

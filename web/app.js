@@ -112,8 +112,9 @@ $('login-form').onsubmit = action(async () => {
   let result;
   if (loginStep === 'totp') { result = await api('/auth/totp', 'POST', { code: $('login-code').value.trim() }); $('login-code').value = ''; }
   else if (loginStep === 'password') { await api('/auth/password', 'POST', { password: $('login-password').value }); await signedIn(); return; }
-  else { result = await api('/auth/start', 'POST', { name: $('username').value, credential: loginStep === 'choose' ? $('credential-select').value : null, reauth }); }
+  else { result = await api('/auth/start', 'POST', { name: $('username').value, credential: loginStep === 'choose' ? $('credential-select').value : null, reauth, continuation: oauthFlow ? {route:'oauth',oauth_flow:oauthFlow} : {route:oauthDeviceReturn ? 'device' : adminReturn ? 'admin' : 'portal'} }); }
   loginStep = result.step;
+  if (loginStep === 'federated') { location.assign(result.challenge.authorization_url); return; }
   if (loginStep === 'choose') { $('credential-select').replaceChildren(...result.credentials.map(c => new Option(c.label + ' (' + c.kind + ')', c.uuid))); $('credential-choice').hidden = false; }
   if (loginStep === 'totp') { $('username').disabled = true; $('credential-choice').hidden = true; $('otp-step').hidden = false; $('login-code').focus(); }
   if (loginStep === 'password') { $('username').disabled = true; $('credential-choice').hidden = true; $('otp-step').hidden = true; $('password-step').hidden = false; $('login-password').focus(); $('login-submit').textContent = reauth ? 'Enable changes' : 'Sign in'; }
@@ -225,7 +226,11 @@ window.addEventListener('beforeunload', event => { if (dirty) { event.preventDef
 (async () => {
   try { const response = await fetch('/branding', {cache:'no-store'}); if (response.ok) { const brand = await response.json(); document.querySelector('.brand').textContent = brand.display_name; document.title = brand.display_name + ' | Identity directory'; if (brand.has_image) { $('brand-image').src = '/branding/image'; $('brand-image').hidden = false; } } } catch { /* Sign-in remains available if presentation settings cannot be fetched. */ }
   try { const features = await api('/auth/features'); $('recovery-link').hidden = !features.recovery; $('signup-link').hidden = !features.signup; } catch { /* Public forms remain optional. */ }
-  if (location.pathname === '/ui/oauth2') { await action(async()=>processOAuth(await oauthRequest('/authorise'+location.search)))(); }
+  if (location.pathname === '/ui/oauth2') {
+    const resume = new URLSearchParams(location.hash.slice(1)).get('resume');
+    if (resume) history.replaceState(null, '', '/ui/oauth2');
+    await action(async()=>processOAuth(await (resume ? oauthRequest('/resume',{flow:resume}) : oauthRequest('/authorise'+location.search))))();
+  }
   else if (location.pathname.startsWith('/ui/recovery')) { show('recovery'); }
   else if (location.pathname.startsWith('/ui/signup') || location.pathname.startsWith('/ui/reset')) {
     show(location.pathname.startsWith('/ui/signup') ? 'signup' : 'reset');
@@ -341,6 +346,7 @@ async function adminLoad(more=false) {
 }
 function adminShow(entry) {
   adminEntry=entry;
+  $('federation-enrollment').hidden=true; $('federation-subject').value=''; $('federation-label').value='';
   const kind=adminKind(), creating=!entry;
   $('admin-reload-entry').hidden=creating;
   $('admin-details').hidden=false;$('admin-heading').textContent=creating ? 'Create entry' : 'Entry details';
@@ -357,7 +363,19 @@ function adminShow(entry) {
   $('admin-delete-name').value='';$('admin-delete-area').hidden=creating || !!entry.builtin;
   $('admin-delete').disabled=!adminWritable();$('admin-delete-name').disabled=!adminWritable();
 }
-async function adminOpen(entry) { adminShow(await api(adminPath(entry))); }
+async function adminOpen(entry) {
+  adminShow(await api(adminPath(entry)));
+  if (adminKind()==='persons' && session.roles.includes('idm_oauth2_account_admins')) {
+    const providers=await api('/federation/providers');
+    $('federation-provider').replaceChildren(...providers.map(provider=>new Option(provider.display_name+' ('+provider.issuer+')',provider.uuid)));
+    $('federation-enrollment').hidden=false; $('federation-fields').disabled=!session.writable || !providers.length;
+  }
+}
+$('federation-enrollment').onsubmit=action(async()=>{
+  if (!adminEntry || adminKind()!=='persons') throw new Error('Open the person to enroll first.');
+  await api('/persons/'+adminEntry.uuid+'/credentials/federated','POST',{provider:$('federation-provider').value,subject:$('federation-subject').value,label:$('federation-label').value});
+  $('federation-subject').value=''; $('federation-label').value=''; inform('External sign-in enrolled for '+adminEntry.name+'.');
+});
 $('admin-kind').onchange=action(async()=>{$('admin-details').hidden=true;adminEntry=null;await adminLoad();});
 $('admin-reload').onclick=action(()=>adminLoad());
 $('admin-more').onclick=action(()=>adminLoad(true));

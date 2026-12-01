@@ -50,3 +50,5 @@ Decisions
 * :download:`0036: Standalone OIDC registration tester <../adr/0036-standalone-oidc-registration-tester.md>`
 
 * :download:`0037: Structured CLI operations and atomic name deltas <../adr/0037-structured-cli-and-atomic-name-deltas.md>`
+
+* :download:`0038: Explicit inbound federation <../adr/0038-inbound-federation.md>`

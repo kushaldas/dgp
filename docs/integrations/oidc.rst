@@ -3,7 +3,8 @@ OAuth 2.0 and OpenID Connect
 
 DGP acts as an authorization server and OpenID Provider for registered clients.
 Each application has its own issuer and keys. Device authorization and a standalone
-registration tester are available. Inbound federation is not yet implemented.
+registration tester are available. Explicit inbound provider trust also lets an
+existing person authenticate through an external OpenID Provider.
 
 Register an application
 -----------------------
@@ -228,3 +229,107 @@ Outbound requests have fixed connection/read/total timeouts, never follow
 redirects and reject response bodies over 1 MiB. Discovery failure usually means
 an incorrect issuer, CA trust problem, unreachable endpoint or invalid metadata;
 callback verification failures return a generic error without upstream secrets.
+
+Inbound external authentication
+-------------------------------
+
+DGP can use another OpenID Provider to authenticate an explicitly enrolled local
+person. It does not create accounts from remote claims or match accounts by email.
+The configured provider and exact ``sub`` identify the credential. Remote groups,
+roles, ``acr`` and ``amr`` never grant directory roles or local MFA assurance.
+An external credential satisfies only an ``any`` credential policy; a local MFA,
+passkey or attested-passkey minimum excludes it.
+
+Register trust
+~~~~~~~~~~~~~~
+
+An elevated member of ``idm_oauth2_client_admins`` registers the provider. At that
+provider, first register DGP with the exact callback
+``https://identity.example.com/federation/callback``. Enable authorization code,
+S256 PKCE and ES256 ID-token signing. Set ``legacy_crypto`` to true when the
+provider requires RS256 instead. DGP requests the ``openid`` scope and uses
+HTTP Basic client authentication for confidential registrations.
+
+Create a JSON configuration file::
+
+   {
+     "display_name": "Company identity",
+     "issuer": "https://login.example.com",
+     "client_id": "dgp",
+     "public": false,
+     "enabled": true,
+     "legacy_crypto": false
+   }
+
+Optionally include ``ca_pem`` with an additional PEM CA bundle (at most 8192
+bytes). HTTPS verification is mandatory. Store the confidential client secret
+in a regular file readable only by its owner, then run::
+
+   dgpctl system federation create company provider.json --secret-file /private/secret
+   dgpctl system federation list
+   dgpctl system federation get company
+
+Public registrations use ``public: true`` and omit the secret. Discovery verifies
+the exact issuer and advertised protocol requirements. Metadata is pinned until
+explicit rediscovery. Reads show the fixed callback, revision and ``has_secret``;
+they never return the secret. At most 32 active providers are supported.
+
+Update using the observed revision and a complete configuration::
+
+   dgpctl system federation update company provider.json --revision 1 --rediscover
+   dgpctl system federation delete company --revision 2
+
+Omit ``--rediscover`` to retain pinned metadata; disabling trust works without
+contacting the provider. Omit ``--secret-file`` to preserve the existing secret.
+Issuer, client identifier and public/confidential type are immutable. Every
+configuration update, including rediscovery or secret rotation, cancels unfinished
+logins and revokes sessions bound to that provider. Reenabling never restores
+revoked sessions. Deleted provider names remain reserved.
+
+Enroll an existing person
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+An elevated member of ``idm_oauth2_account_admins`` separately associates the
+provider's exact subject with an existing person. Obtain that subject through
+trusted provider administration; it is not necessarily a username or email.
+Enrollment prompts privately, or reads an owner-only regular file::
+
+   dgpctl person credential enroll-federated alice company 'Company login'
+   dgpctl person credential enroll-federated alice company 'Company login' --subject-file /private/subject
+
+A provider/subject pair can belong to only one active credential. DGP stores a
+keyed digest, not the subject itself. The target must have an ``any`` credential
+policy. A high-privilege target additionally requires ``idm_people_admins``, even
+when enrolling the administrator's own account. Source-controlled people require
+the source to yield ``primary_password``. Ordinary credential editing can rename
+or remove the credential under the existing primary-credential authority.
+
+Members of ``idm_ui_enable_experimental_features`` who also hold the account
+administrator role can enroll from the experimental person detail page. The UI
+flag alone grants no permission. Provider configuration remains available through
+the CLI and API.
+
+Sign in and manage sessions
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Enter the local DGP account name, choose the external credential when prompted,
+and authenticate at the provider. The browser returns to the portal, admin page,
+device approval, or original OAuth login flow. Initial sessions are read-only.
+Step-up uses the same credential and session, requests fresh provider login, and
+requires a signed fresh ``auth_time``. A provider that cannot supply this proof
+cannot elevate a session. The CLI's interactive login does not perform browser
+federation.
+
+Each login is bound to an independent Secure, HttpOnly, SameSite=Lax browser
+cookie, state, nonce and S256 verifier. It expires after five minutes and can be
+consumed once. DGP keeps at most eight pending attempts per credential and limits
+starts to 10 per credential, 60 per socket peer and 600 globally per minute.
+A ``429`` response includes ``Retry-After: 60``. Starting another login replaces
+the browser's ceremony cookie.
+
+Provider requests have verified HTTPS, no redirect following, bounded response
+sizes and timeouts. DGP validates signed ID tokens and matching UserInfo subjects,
+then rechecks current local trust, policy, account, credential and original
+step-up session before issuing a session. Provider tokens remain transient in
+memory. DGP session revocation is local: signing out at the external provider does
+not automatically end an already issued DGP session.

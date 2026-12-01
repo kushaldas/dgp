@@ -163,6 +163,8 @@ impl Operator {
                 if row.expires_at <= now
                     || row.created_at + Duration::seconds(policy.auth_expiry.into()) <= now
                     || !crate::attestation::permitted(&row.kind, &row.material, &policy, &trust)
+                    || (row.kind == "federated"
+                        && !crate::federation::available(db, row.credential_id).await?)
                 {
                     return Err(ApiError::Unauthorized);
                 }
@@ -258,7 +260,7 @@ impl Operator {
 /// Map stored credential types to a policy strength without trusting client claims.
 pub fn credential_class(kind: &str) -> Result<CredentialClass, ApiError> {
     match kind {
-        "password" => Ok(CredentialClass::Any),
+        "password" | "federated" => Ok(CredentialClass::Any),
         "mfa" => Ok(CredentialClass::Mfa),
         "passkey" => Ok(CredentialClass::Passkey),
         "attested_passkey" => Ok(CredentialClass::AttestedPasskey),
