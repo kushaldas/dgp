@@ -21,6 +21,21 @@ Features 14, 17, 18, 24 and 25 are deferred for separate work. The existing
 recoverable person-delete operation and baseline TLS/container setup remain part
 of this foundation; the deferred chapters will not be expanded for now.
 
+## Documentation
+
+The full user, administrator and developer manual is written in reStructuredText
+under [docs/](docs/README.rst), using Sphinx and `sphinx_rtd_theme`.
+Its Python 3.15 dependencies are managed by a separate uv project and lockfile.
+Build it with:
+
+```sh
+sh docs/build.sh
+```
+
+This runs `uv run --locked --no-sync sphinx-build` in an isolated container with
+warnings treated as errors. Open `docs/_build/html/index.html` afterward.
+The manual covers implemented workflows and records remaining and deferred work.
+
 ## Local development
 
 Prerequisites: Docker with Compose, and the existing Tunnelbana checkout beside

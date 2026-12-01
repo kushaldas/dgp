@@ -1,0 +1,6 @@
+**
+!docs/
+!docs/**
+docs/.venv/
+docs/_build/
+docs/**/__pycache__/

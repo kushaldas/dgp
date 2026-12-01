@@ -1,0 +1,69 @@
+Database and domain maintenance
+===============================
+
+Maintenance commands run in the application image with the same database TLS and
+secret configuration. They are separate from HTTP administration. Run only one
+migration job at a time.
+
+Inspect state
+-------------
+
+For the supplied Compose environment::
+
+    docker compose run --rm migrate database verify
+    docker compose run --rm migrate domain upgrade-check
+
+``database verify`` checks database invariants. ``domain upgrade-check`` currently
+runs the same invariant report; origin consistency is separately enforced at
+application startup. These checks do not replace
+backup/restore verification or replication; those features remain deferred.
+
+Schema upgrades
+---------------
+
+Build the intended application image, stop normal application traffic as required
+for the upgrade, and run ``dgp migrate`` through the migration service. Startup
+refuses a schema with pending migrations. Applied migration identities are durable;
+renaming historical migration identities would incorrectly make old migrations
+appear new and is not a supported maintenance operation.
+
+The source checkout, ``Cargo.lock``, upstream fingerprints and migration set form
+a release unit. Keep them associated with the deployed image. The local Compose
+initializer is not a secret-rotation or production-upgrade tool.
+
+Reindex and vacuum
+------------------
+
+During a planned maintenance window, stop the application and use::
+
+    docker compose stop app
+    docker compose run --rm migrate database reindex
+    docker compose run --rm migrate database vacuum
+    docker compose up -d --wait app
+
+Check readiness and relevant authentication/integration flows afterward. Do not
+remove data or secrets volumes to repair a migration or index problem.
+
+Changing the public origin
+--------------------------
+
+The stored domain pins its HTTPS origin. A different hostname affects WebAuthn
+relying-party binding, SPNs, cookies and application configuration. Configure the
+new exact ``DGP_ORIGIN`` and deliberately run the offline rename operation with
+the application stopped::
+
+    docker compose run --rm migrate domain rename --invalidate-passkeys
+
+This explicit operation revokes passkeys and sessions; users must re-enroll
+passkeys for the new relying party. Update certificates, client configuration and
+application issuer/redirect expectations as part of the same reviewed migration.
+An ordinary restart with a mismatched origin fails instead of silently adopting it.
+
+Recovery boundaries
+-------------------
+
+The current application has a recoverable person-delete operation, but complete
+recycle retention/purge and backup/restore workflows are deferred. Preserve the
+database and its state key together. A lost encryption key cannot be reconstructed
+from encrypted credential records. Do not describe a PostgreSQL volume copy alone
+as an application-tested restore procedure.

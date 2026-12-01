@@ -1,6 +1,8 @@
 .git
 target
 .venv
+docs/.venv
+docs/_build
 __pycache__
 .pytest_cache
 test-results

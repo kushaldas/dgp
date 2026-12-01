@@ -1,0 +1,25 @@
+/* Keep the requested Read the Docs navigation with a quiet white surface. */
+body.wy-body-for-nav, .wy-nav-content-wrap, .wy-nav-content, .wy-nav-side,
+.wy-side-nav-search, .wy-side-nav-search input[type="text"], .wy-nav-top {
+    background: #fff;
+    color: #24292f;
+}
+.wy-nav-side { border-right: 1px solid #d8dee4; }
+.wy-side-nav-search { border-bottom: 1px solid #d8dee4; }
+.wy-side-nav-search > a, .wy-side-nav-search .wy-dropdown > a,
+.wy-menu-vertical a, .wy-menu-vertical p.caption, .wy-nav-top a,
+.wy-nav-top i, .wy-side-nav-search > div.version { color: #24292f; }
+.wy-menu-vertical a:hover, .wy-menu-vertical li.current > a,
+.wy-menu-vertical li.current a, .wy-menu-vertical li.toctree-l2.current > a {
+    background: #f6f8fa;
+    color: #24292f;
+}
+.wy-menu-vertical li.current { background: #fff; }
+.wy-nav-content { max-width: 1000px; }
+a { color: #075a9c; }
+a:focus-visible, button:focus-visible, input:focus-visible {
+    outline: 2px solid #075a9c;
+    outline-offset: 3px;
+}
+.rst-content table.docutils td { white-space: normal; }
+.rst-content code.literal { color: #39434c; }
