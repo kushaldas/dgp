@@ -36,3 +36,5 @@
 | [0032](0032-portable-legacy-machine-passwords.md) | Bounded portable machine-password imports with verified upgrades | Accepted |
 | [0033](0033-source-owned-host-attribute-transfer.md) | Atomic source-owned POSIX, SSH and machine-password transfer | Accepted |
 | [0034](0034-single-factor-primary-password-migration.md) | Primary password migration with honest single-factor assurance | Accepted |
+
+- [0035: Session-bound OAuth device authorization](0035-session-bound-oauth-device-authorization.md) - accepted.

@@ -2,6 +2,7 @@
 //!
 //! All issuance and grant inspection occurs under the directory graph lock.
 //! Token claims are data, never a substitute for the original live credential.
+pub(super) mod device;
 mod service_grants;
 
 use super::*;
@@ -30,6 +31,9 @@ pub fn configure(routes: &mut web::ServiceConfig) {
             .route("/authorise", web::get().to(authorize))
             .route("/resume", web::post().to(resume))
             .route("/consent", web::post().to(consent))
+            .route("/device_authorization", web::post().to(device::authorize))
+            .route("/device/preview", web::post().to(device::preview))
+            .route("/device/decision", web::post().to(device::decide))
             .route("/token", web::post().to(token))
             .route(
                 "/token",
@@ -793,10 +797,17 @@ async fn token(
     let mut provider = provider.with_token_use_store(Arc::new(TransactionReplay(tx.clone())));
     if matches!(
         param(&form, "grant_type"),
-        Some("client_credentials" | "urn:ietf:params:oauth:grant-type:token-exchange")
+        Some(
+            "client_credentials"
+                | "urn:ietf:params:oauth:grant-type:token-exchange"
+                | device::GRANT
+        )
     ) {
-        let mut result =
-            service_grants::issue(tx.as_ref(), &state, &http, &app, provider, key, &form).await?;
+        let mut result = if param(&form, "grant_type") == Some(device::GRANT) {
+            device::poll(tx.as_ref(), &state, &http, &app, provider, key, &form).await?
+        } else {
+            service_grants::issue(tx.as_ref(), &state, &http, &app, provider, key, &form).await?
+        };
         Arc::try_unwrap(tx)
             .map_err(|_| ApiError::Unavailable)?
             .commit()
@@ -1087,4 +1098,68 @@ async fn revoke(
     sql::exec(&tx,"UPDATE oauth_grant SET revoked=true WHERE client_id=$1 AND id IN (SELECT grant_id FROM oauth_artifact WHERE token_hash=$2 AND kind IN ('access','refresh'))",vec![app.id.into(),security::token_hash(value).into()]).await?;
     tx.commit().await?;
     Ok(HttpResponse::Ok().finish())
+}
+
+/// Mint only after a caller establishes authority; no internal code leaves the server.
+async fn mint(
+    provider: &Provider,
+    app: &Application,
+    access: &Access,
+    issued: &BTreeSet<String>,
+    claims: BTreeMap<String, Value>,
+    created: DateTime<Utc>,
+) -> Result<grindvakt::provider::TokenResponse, Error> {
+    use grindvakt::tokens::AuthCodePayload;
+    // The caller already checked the live principal and scope ceiling. Reuse the
+    // provider's token minting without exposing an internal code to any client.
+    let client = provider
+        .clients
+        .get(&app.name)
+        .await
+        .ok_or(ApiError::Unavailable)?;
+    let verifier = security::token()?;
+    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()).as_ref());
+    let code = provider
+        .codec
+        .seal_code(&AuthCodePayload {
+            registration_digest: Some(
+                client
+                    .registration_fingerprint()
+                    .map_err(|_| ApiError::Unavailable)?,
+            ),
+            client_id: app.name.clone(),
+            redirect_uri: String::new(),
+            scope: issued.iter().cloned().collect::<Vec<_>>().join(" "),
+            sub: access.person.ok_or(ApiError::Forbidden)?.to_string(),
+            nonce: None,
+            code_challenge: Some(challenge),
+            code_challenge_method: Some("S256".into()),
+            claims: claims.clone(),
+            userinfo_claims: Some(claims),
+            auth_time: created.timestamp() as u64,
+            exp: (Utc::now() + Duration::minutes(1)).timestamp() as u64,
+            acr: None,
+        })
+        .map_err(|_| ApiError::Unavailable)?;
+    let internal_form = vec![
+        ("grant_type".into(), "authorization_code".into()),
+        ("client_id".into(), app.name.clone()),
+        ("code".into(), code),
+        ("code_verifier".into(), verifier),
+    ];
+    let internal_auth = app.secret.as_ref().map(|secret| {
+        format!(
+            "Basic {}",
+            STANDARD.encode(format!("{}:{secret}", app.name))
+        )
+    });
+    Ok(provider
+        .handle_token_request(
+            &internal_form,
+            internal_auth.as_deref(),
+            &provider.metadata.token_endpoint,
+            None,
+        )
+        .await?)
 }

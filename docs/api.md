@@ -1223,3 +1223,46 @@ An absent configured attribute revokes that imported primary credential. Changes
 to mappings require force-refresh. LDAP fallback remains explicit opt-in and
 requires POSIX; it uses the newest eligible MFA or migration-password credential,
 with reduced directory rights and live generation checks.
+
+## OAuth device authorization (preview)
+
+Administrators opt in with `device_flow: true` in the revision-checked OAuth client
+configuration, or `dgpctl system oauth2 device-flow-enable CLIENT`. Disable with
+`device-flow-disable`. Declarative OAuth assertions accept `config.device_flow`;
+`null` resets it to false. Existing clients default to false. Discovery advertises
+`device_authorization_endpoint` and grant type
+`urn:ietf:params:oauth:grant-type:device_code` only when enabled.
+
+`POST /oauth2/device_authorization` accepts form `client_id` and nonempty `scope`.
+Confidential clients must send their current HTTP Basic credentials; public clients
+send only their ID. Requested scopes must exist in the authorization scope map.
+The response contains `device_code`, `user_code`, `verification_uri`,
+`verification_uri_complete`, `expires_in: 300` and `interval: 5`. Keep the device
+code private. Display the verification URL and user code on the initiating device.
+
+The user visits `/ui/device`, signs in, reviews the code, registered client and
+scopes, then explicitly approves or denies. A complete verification URI only
+prefills the form. `POST /oauth2/device/preview` takes JSON `{"user_code":"ABCD-EFGH"}`
+and returns a short-lived `flow`, `application`, `client_id`, `user_code` and
+`scopes`. `POST /oauth2/device/decision` takes JSON `{"flow":"...","approve":true}`.
+Both require a live human session; the decision must use the exact preview session.
+Read-only sessions may consent. Administrative/service/certificate authority does
+not substitute for the human's approval.
+
+Poll `POST /oauth2/token` with form `grant_type`, `client_id` and `device_code`, using
+the same client authentication. The grant type is
+`urn:ietf:params:oauth:grant-type:device_code`. Wait at least five seconds initially.
+`authorization_pending` means keep waiting; `slow_down` adds five seconds to the
+required interval for every subsequent poll. `access_denied`, `expired_token` and
+`invalid_grant` are terminal. Successful polls return the normal access, refresh
+and optional OpenID token response, consume the request once, and bind tokens to
+the approving session. Session revocation and current policy/group changes apply
+at redemption and throughout token use. Configuration changes require starting a
+new device request. Disabling device flow stops in-flight requests; revoke existing
+grants or the source session to retire already issued tokens.
+
+Codes expire after five minutes. Minute limits are 600 global/120 per client/60 per
+socket peer for issuance and 300 global/10 per account/30 per socket peer for code
+review. Invalid code attempts consume the same persistent budget. Forwarded IP
+headers do not change these buckets. Responses are not cacheable; codes and
+confirmation tokens must not be logged by integrations.

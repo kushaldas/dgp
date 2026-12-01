@@ -126,3 +126,42 @@ clients cannot be bound. A bound client uses Basic authentication and
 access token: no ``openid``, ID token or refresh token. Unbinding immediately
 invalidates that grant's tokens. Every use remains bounded by source-token and
 current service authority.
+
+Device authorization (preview)
+------------------------------
+
+Enable a registration explicitly::
+
+   dgpctl system oauth2 device-flow-enable mydevice
+
+Declarative OAuth assertions also accept ``config.device_flow``; ``null`` resets
+it to the disabled default. Existing clients keep this disabled. Discovery
+advertises the endpoint only when
+enabled. Send a form POST to ``/oauth2/device_authorization`` with ``client_id`` and
+``scope``; confidential clients also send current HTTP Basic credentials. The
+response supplies a private ``device_code``, a displayable ``user_code``,
+``verification_uri``, ``verification_uri_complete``, ``expires_in`` and ``interval``.
+
+Display the code and verification URL on the initiating device. The user signs in
+at ``/ui/device``, reviews the named client, code and scopes, then explicitly
+approves or denies. A complete URL only prefills the form. Users should approve
+only sign-ins they initiated. The white confirmation page uses an ordinary human
+session; administrative credentials cannot approve on the user's behalf.
+
+Poll ``/oauth2/token`` with grant type
+``urn:ietf:params:oauth:grant-type:device_code``, ``client_id`` and ``device_code``.
+Authenticate the client in the same way as at issuance. Wait at least the returned
+interval (initially five seconds). Continue after ``authorization_pending``;
+increase every later interval by five seconds after ``slow_down``. Stop after
+``access_denied``, ``expired_token`` or ``invalid_grant``. Codes expire in five
+minutes and can issue tokens only once.
+
+Approval does not freeze account authority. Current session validity, credential
+policy and groups are checked again at token issuance and use. Tokens inherit the
+approval scope ceiling and the session/account expiry. Registration changes
+invalidate unfinished requests. Disabling the feature stops pending requests;
+normal grant/session revocation retires tokens already issued.
+
+Issuance and code review have persistent per-minute global, client/account and
+socket-peer limits. See the HTTP API documentation for exact limits. Failed code
+lookups consume the review budget; proxy forwarding headers do not bypass it.

@@ -305,7 +305,7 @@ def parser():
     oauth.add_parser('list')
     for operation in ['create', 'create-public']:
         command = oauth.add_parser(operation); command.add_argument('client'); command.add_argument('display_name'); command.add_argument('landing_url')
-    for operation in ['get', 'delete', 'show-basic-secret', 'reset-basic-secret', 'enable-pkce', 'warning-insecure-client-disable-pkce', 'enable-consent-prompt', 'disable-consent-prompt', 'enable-localhost-redirects', 'prefer-short-username', 'prefer-spn-username', 'warning-enable-legacy-crypto', 'disable-legacy-crypto', 'remove-image', 'get-service-binding', 'remove-service-binding']:
+    for operation in ['get', 'delete', 'show-basic-secret', 'reset-basic-secret', 'device-flow-enable', 'device-flow-disable', 'enable-pkce', 'warning-insecure-client-disable-pkce', 'enable-consent-prompt', 'disable-consent-prompt', 'enable-localhost-redirects', 'prefer-short-username', 'prefer-spn-username', 'warning-enable-legacy-crypto', 'disable-legacy-crypto', 'remove-image', 'get-service-binding', 'remove-service-binding']:
         oauth.add_parser(operation).add_argument('client')
     for operation in ['set-displayname', 'set-landing-url', 'add-redirect-url', 'delete-redirect-url', 'revoke-cryptographic-key', 'set-image', 'set-service-binding']:
         command = oauth.add_parser(operation); command.add_argument('client'); command.add_argument('value')
@@ -372,7 +372,7 @@ def oauth_command(client, args):
     current = client.request('GET', endpoint)
     if operation == 'delete': return client.request('DELETE', endpoint + '?revision=' + str(current['revision']))
     config = current['config']
-    switches = {'enable-pkce': ('pkce_required', True), 'warning-insecure-client-disable-pkce': ('pkce_required', False), 'enable-consent-prompt': ('consent_required', True), 'disable-consent-prompt': ('consent_required', False), 'enable-localhost-redirects': ('localhost_redirects', True), 'prefer-short-username': ('short_username', True), 'prefer-spn-username': ('short_username', False), 'warning-enable-legacy-crypto': ('legacy_crypto', True), 'disable-legacy-crypto': ('legacy_crypto', False)}
+    switches = {'device-flow-enable': ('device_flow', True), 'device-flow-disable': ('device_flow', False), 'enable-pkce': ('pkce_required', True), 'warning-insecure-client-disable-pkce': ('pkce_required', False), 'enable-consent-prompt': ('consent_required', True), 'disable-consent-prompt': ('consent_required', False), 'enable-localhost-redirects': ('localhost_redirects', True), 'prefer-short-username': ('short_username', True), 'prefer-spn-username': ('short_username', False), 'warning-enable-legacy-crypto': ('legacy_crypto', True), 'disable-legacy-crypto': ('legacy_crypto', False)}
     if operation in switches:
         key, value = switches[operation]; config[key] = value
     elif operation in ('set-displayname', 'set-landing-url'):

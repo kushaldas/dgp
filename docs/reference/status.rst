@@ -43,8 +43,8 @@ Implemented feature areas
      - White profile/credential/session/application/verification views and experimental people/group/OAuth forms.
      - Advanced operations remain CLI/API.
    * - 09 OAuth/OIDC
-     - Per-client issuers, code/PKCE, consent, refresh/revocation, claims, keys and service grants.
-     - Device preview, inbound federation and OAuth tester pending.
+     - Per-client issuers, code/PKCE, consent, refresh/revocation, claims, keys, service grants and session-bound device authorization.
+     - Inbound federation and OAuth tester pending.
    * - 10 LDAP
      - TLS-only read/search/compare/bind, application passwords and reduced live views.
      - No writes, StartTLS, SASL or paged-search control.

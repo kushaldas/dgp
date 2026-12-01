@@ -69,6 +69,13 @@
       </section>
       <section id="sessions-view" hidden><p>Review the sessions connected to your account.</p><div id="session-list"></div></section>
     </section>
+    <section id="oauth-device" class="narrow" hidden>
+      <h1>Authorize a device</h1><p id="oauth-device-account"></p>
+      <p>Continue only if you started signing in on this device. Compare the code shown there before approving.</p>
+      <form id="oauth-device-code-form"><label for="oauth-device-code">Device code</label><input id="oauth-device-code" autocomplete="off" spellcheck="false" maxlength="32" required><button>Review request</button></form>
+      <fieldset id="oauth-device-review" hidden><h2 id="oauth-device-application"></h2><p id="oauth-device-client"></p><p>Confirm this code: <strong id="oauth-device-confirm-code"></strong></p><p>This application requests:</p><ul id="oauth-device-scopes"></ul><button id="oauth-device-approve" class="primary">Approve device</button><button id="oauth-device-deny">Deny request</button></fieldset>
+      <p id="oauth-device-result" role="status"></p><p><a href="/ui">Return to your account</a></p>
+    </section>
     <section id="oauth-consent" class="narrow" hidden>
       <p class="eyebrow">APPLICATION ACCESS</p><h1>Connect to <span id="oauth-application"></span></h1>
       <p>This application requests access to:</p><ul id="oauth-scopes"></ul>

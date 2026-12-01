@@ -30,6 +30,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261201_000019_builtin_administrators::Migration),
             Box::new(m20261201_000020_legacy_unix_passwords::Migration),
             Box::new(m20261201_000021_legacy_primary_passwords::Migration),
+            Box::new(m20261201_000022_oauth_device::Migration),
         ]
     }
 }
@@ -610,6 +611,33 @@ mod m20261201_000021_legacy_primary_passwords {
         async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
             Err(DbErr::Custom(
                 "legacy password migrations are irreversible".into(),
+            ))
+        }
+    }
+}
+
+/// Durable device approvals and polling survive application restarts.
+mod m20261201_000022_oauth_device {
+    use super::*;
+    /// Register the device-grant state machine and bounded attempt counters.
+    pub struct Migration;
+    impl MigrationName for Migration {
+        fn name(&self) -> &str {
+            "m20261201_000022_oauth_device"
+        }
+    }
+    #[async_trait::async_trait]
+    impl MigrationTrait for Migration {
+        async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+            manager
+                .get_connection()
+                .execute_unprepared(include_str!("../migrations/0022_oauth_device.sql"))
+                .await?;
+            Ok(())
+        }
+        async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+            Err(DbErr::Custom(
+                "device grant migrations are irreversible".into(),
             ))
         }
     }

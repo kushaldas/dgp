@@ -138,6 +138,8 @@ struct Config {
     #[serde(default)]
     short_username: bool,
     #[serde(default)]
+    device_flow: bool,
+    #[serde(default)]
     legacy_crypto: bool,
     #[serde(default = "refresh_default")]
     refresh_expiry: u64,
@@ -765,6 +767,16 @@ async fn provider<C: ConnectionTrait>(
             .grant_types_supported
             .push("client_credentials".into());
     }
+    if app.config.device_flow {
+        provider
+            .metadata
+            .grant_types_supported
+            .push(protocol::device::GRANT.into());
+        provider.metadata.extra.insert(
+            "device_authorization_endpoint".into(),
+            json!(format!("{}/oauth2/device_authorization", state.origin)),
+        );
+    }
     provider.metadata.token_endpoint_auth_methods_supported = vec![
         if app.config.public {
             "none"
@@ -989,6 +1001,7 @@ pub(crate) async fn assert_entry(
                 "pkce_required",
                 "localhost_redirects",
                 "short_username",
+                "device_flow",
                 "legacy_crypto",
                 "refresh_expiry",
             ]

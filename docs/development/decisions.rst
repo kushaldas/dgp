@@ -44,3 +44,5 @@ Decisions
 * :download:`ADR 0033: Atomic source-owned host attribute transfers <../adr/0033-source-owned-host-attribute-transfer.md>`
 
 * :download:`ADR 0034: Single-factor primary-password migration <../adr/0034-single-factor-primary-password-migration.md>`
+
+* :download:`0035: Session-bound OAuth device authorization <../adr/0035-session-bound-oauth-device-authorization.md>`

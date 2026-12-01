@@ -121,10 +121,14 @@ def test_declarative_rejects_oauth_credentials_and_required_null(api, declaratio
     value = {'id': str(uuid4()), 'assertions': [{
         'state': 'present', 'id': client, 'class': ['oauth2'],
         'name': 'declarative_client_' + suffix,
-        'config': {'display_name': 'Declared', 'public': True},
+        'config': {'display_name': 'Declared', 'public': True, 'device_flow': True},
     }]}
     path = declarations('40-' + suffix + '.json', value)
     reload(api)
+    assert api.get('/api/v1/system/oauth2/declarative_client_' + suffix).json()['config']['device_flow'] is True
+    value['assertions'] = [{'state': 'present', 'id': client, 'config': {'device_flow': None}}]
+    path.write_text(json.dumps(value)); reload(api)
+    assert api.get('/api/v1/system/oauth2/declarative_client_' + suffix).json()['config']['device_flow'] is False
     value['assertions'] = [{'state': 'present', 'id': client, 'name': None}]
     path.write_text(json.dumps(value)); reload(api, 400)
     value['assertions'] = [{'state': 'present', 'id': client, 'config': {'secret': None}}]

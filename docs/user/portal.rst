@@ -101,3 +101,18 @@ Members of ``idm_ui_enable_experimental_features`` can open ``/ui/admin``. This
 visibility flag grants no directory permissions. People, group and OAuth forms
 require the same roles and write window as their API equivalents. Advanced policy,
 membership and integration operations remain in the CLI/API.
+
+Authorize an application on another device
+------------------------------------------
+
+An application on a TV, terminal or other device may show a verification URL and
+a short code. Open that URL and sign in. Check the displayed account, enter the
+code, and choose **Review request**. Confirm that the code, application and
+requested access match the sign-in you started, then approve or deny the request.
+A link containing a code still requires your explicit review and approval.
+
+Return to the initiating device after approval. Requests expire after five
+minutes. Start again if the request has expired or the application's configuration
+has changed. This grants application access using your current account session;
+it does not enroll a new passkey or change your account's credentials. See
+:doc:`../integrations/oidc` for administrator setup.

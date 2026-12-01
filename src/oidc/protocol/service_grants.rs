@@ -1,6 +1,5 @@
 //! Machine grants preserve the service API credential's live authority and ceiling.
 use super::*;
-use grindvakt::tokens::AuthCodePayload;
 
 const EXCHANGE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 const ACCESS: &str = "urn:ietf:params:oauth:token-type:access_token";
@@ -126,58 +125,7 @@ pub(super) async fn issue(
     provider.lifetimes.access_token_ttl = remaining.min(300);
     provider.lifetimes.id_token_ttl = remaining.min(300);
     provider.lifetimes.refresh_token_ttl = remaining;
-    // Reuse the provider's existing, audited token minting. This code is internal
-    // to the already-authorized machine grant, never delivered to a browser/client.
-    let client = provider
-        .clients
-        .get(&app.name)
-        .await
-        .ok_or(ApiError::Unavailable)?;
-    let verifier = security::token()?;
-    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .encode(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()).as_ref());
-    let code = provider
-        .codec
-        .seal_code(&AuthCodePayload {
-            registration_digest: Some(
-                client
-                    .registration_fingerprint()
-                    .map_err(|_| ApiError::Unavailable)?,
-            ),
-            client_id: app.name.clone(),
-            redirect_uri: String::new(),
-            scope: issued.iter().cloned().collect::<Vec<_>>().join(" "),
-            sub: access.person.ok_or(ApiError::Forbidden)?.to_string(),
-            nonce: None,
-            code_challenge: Some(challenge),
-            code_challenge_method: Some("S256".into()),
-            claims: claims.clone(),
-            userinfo_claims: Some(claims),
-            auth_time: created.timestamp() as u64,
-            exp: (Utc::now() + Duration::minutes(1)).timestamp() as u64,
-            acr: None,
-        })
-        .map_err(|_| ApiError::Unavailable)?;
-    let internal_form = vec![
-        ("grant_type".into(), "authorization_code".into()),
-        ("client_id".into(), app.name.clone()),
-        ("code".into(), code),
-        ("code_verifier".into(), verifier),
-    ];
-    let internal_auth = app.secret.as_ref().map(|secret| {
-        format!(
-            "Basic {}",
-            STANDARD.encode(format!("{}:{secret}", app.name))
-        )
-    });
-    let mut result = provider
-        .handle_token_request(
-            &internal_form,
-            internal_auth.as_deref(),
-            &provider.metadata.token_endpoint,
-            None,
-        )
-        .await?;
+    let mut result = super::mint(&provider, app, &access, &issued, claims, created).await?;
     if !exchange {
         result.refresh_token = None;
         result.id_token = None;

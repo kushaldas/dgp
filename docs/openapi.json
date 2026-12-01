@@ -5961,6 +5961,129 @@
         ]
       }
     },
+    "/oauth2/device_authorization": {
+      "post": {
+        "summary": "Start an explicitly enabled device authorization",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Protocol response"
+          },
+          "400": {
+            "description": "OAuth protocol error"
+          },
+          "401": {
+            "description": "Client or session authentication required"
+          },
+          "503": {
+            "description": "Provider unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth2/device/preview": {
+      "post": {
+        "summary": "Review a user code with a live human session",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Protocol response"
+          },
+          "400": {
+            "description": "OAuth protocol error"
+          },
+          "401": {
+            "description": "Client or session authentication required"
+          },
+          "503": {
+            "description": "Provider unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "user_code": {
+                    "type": "string",
+                    "maxLength": 32
+                  }
+                },
+                "required": [
+                  "user_code"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth2/device/decision": {
+      "post": {
+        "summary": "Approve or deny the exact session-bound device preview",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Protocol response"
+          },
+          "400": {
+            "description": "OAuth protocol error"
+          },
+          "401": {
+            "description": "Client or session authentication required"
+          },
+          "503": {
+            "description": "Provider unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "flow": {
+                    "type": "string"
+                  },
+                  "approve": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "flow"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
     "/oauth2/authorise": {
       "get": {
         "summary": "Validate authorization and start login or consent",
@@ -6075,7 +6198,7 @@
     },
     "/oauth2/token": {
       "post": {
-        "summary": "Exchange a code, refresh or service token, or use client credentials",
+        "summary": "Exchange a code, refresh, device or service grant",
         "security": [],
         "responses": {
           "200": {
@@ -8875,6 +8998,10 @@
             "default": false
           },
           "short_username": {
+            "type": "boolean",
+            "default": false
+          },
+          "device_flow": {
             "type": "boolean",
             "default": false
           },

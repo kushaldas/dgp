@@ -2,6 +2,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 let adminReturn = location.pathname === '/ui/admin';
+let oauthDeviceReturn = location.pathname === '/ui/device';
 let session = null, profile = null, editToken = null, dirty = false, loginStep = 'name', reauth = false;
 const api = async (path, method = 'GET', body, editing = false) => {
   const headers = { 'Content-Type': 'application/json' };
@@ -22,7 +23,7 @@ const action = fn => async event => {
   try { await fn(event); } catch (error) { if (event?.currentTarget?.id === 'login-form') { loginStep = 'name'; $('username').disabled = false; $('otp-step').hidden = true; $('password-step').hidden = true; $('login-password').value = ''; $('login-code').value = ''; $('login-submit').textContent = 'Continue'; } $('error').textContent = error.message; $('error').hidden = false; }
   finally { if (button) button.disabled = false; if (editing) $('credential-fields').disabled = false; if (administering) $('admin-all').disabled = false; }
 };
-function show(name) { for (const id of ['signin', 'account', 'reset', 'editor', 'recovery', 'signup', 'oauth-consent']) $(id).hidden = id !== name; }
+function show(name) { for (const id of ['signin', 'account', 'reset', 'editor', 'recovery', 'signup', 'oauth-consent', 'oauth-device']) $(id).hidden = id !== name; }
 function row(title, detail, buttonText, callback) {
   const wrapper = document.createElement('div'); wrapper.className = 'row';
   const text = document.createElement('div'), label = document.createElement('strong'), sub = document.createElement('small');
@@ -48,6 +49,12 @@ async function authenticatePasskey(challenge) {
 async function signedIn() {
   session = await api('/auth/session');
   if (oauthFlow) { await processOAuth(await oauthRequest('/resume', {flow:oauthFlow})); return; }
+  if (oauthDeviceReturn) {
+    if (!session.person) throw new Error('Sign in with your own account to authorize a device.');
+    profile = await api('/persons/' + session.person);
+    $('oauth-device-account').textContent = 'Signed in as ' + profile.name;
+    $('login-password').value = ''; $('login-code').value = ''; showOAuthDevice(); return;
+  }
   history.replaceState(null, '', '/ui');
   if (!session.person) throw new Error('Use a named account to access the portal.');
   profile = await api('/persons/' + session.person);
@@ -408,3 +415,35 @@ function attachPasswordFeedback(input, purpose) {
 }
 attachPasswordFeedback($('new-password'), 'primary');
 attachPasswordFeedback($('unix-password'), 'unix');
+
+// A URI may prefill a code, but lookup and approval each require a user gesture.
+let oauthDeviceFlow = null;
+function showOAuthDevice() {
+  show('oauth-device');
+  $('oauth-device-code').value = new URLSearchParams(location.search).get('user_code') || '';
+  history.replaceState(null, '', '/ui/device');
+}
+$('oauth-device-code-form').onsubmit = action(async () => {
+  oauthDeviceFlow = null;
+  $('oauth-device-review').hidden = true;
+  const result = await oauthRequest('/device/preview', {user_code:$('oauth-device-code').value});
+  oauthDeviceFlow = result.flow;
+  $('oauth-device-application').textContent = result.application;
+  $('oauth-device-client').textContent = 'Client: ' + result.client_id;
+  $('oauth-device-confirm-code').textContent = result.user_code;
+  $('oauth-device-scopes').replaceChildren(...result.scopes.map(scope => { const li=document.createElement('li'); li.textContent=scope; return li; }));
+  $('oauth-device-code-form').hidden = true;
+  $('oauth-device-review').hidden = false;
+});
+async function decideOAuthDevice(approve) {
+  if (!oauthDeviceFlow) throw new Error('Review the device code first.');
+  $('oauth-device-review').disabled = true;
+  try {
+    await oauthRequest('/device/decision', {flow:oauthDeviceFlow,approve});
+    oauthDeviceFlow = null;
+    $('oauth-device-review').hidden = true;
+    $('oauth-device-result').textContent = approve ? 'Device approved. Continue on your device.' : 'Request denied. No access was granted.';
+  } finally { $('oauth-device-review').disabled = false; }
+}
+$('oauth-device-approve').onclick = action(() => decideOAuthDevice(true));
+$('oauth-device-deny').onclick = action(() => decideOAuthDevice(false));
