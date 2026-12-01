@@ -26,12 +26,13 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 class Client:
     """A verified-HTTPS directory client with a per-client authentication cookie jar."""
 
-    def __init__(self, uri, ca_path=None, token=None):
+    def __init__(self, uri, ca_path=None, token=None, timeout=30):
         parsed = urllib.parse.urlsplit(uri)
         if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password or parsed.path not in ('', '/') or parsed.query or parsed.fragment:
             raise ApiError('The server URI must be an HTTPS origin.')
         self.uri = uri.rstrip('/')
         self.token = token
+        self.timeout = timeout
         context = ssl.create_default_context(cafile=ca_path)
         self.opener = urllib.request.build_opener(
             urllib.request.HTTPSHandler(context=context), NoRedirect(),
@@ -50,7 +51,7 @@ class Client:
         payload = json.dumps(data).encode() if data is not None else None
         request = urllib.request.Request(self.uri + path, data=payload, headers=headers, method=method)
         try:
-            with self.opener.open(request, timeout=30) as response:
+            with self.opener.open(request, timeout=self.timeout) as response:
                 value = response.read(2 * 1024 * 1024 + 1)
                 if len(value) > 2 * 1024 * 1024:
                     raise ApiError('The response exceeded the client limit.')

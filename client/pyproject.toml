@@ -4,12 +4,17 @@ version = "0.1.0"
 description = "Verified-HTTPS Python client and command line tool for DGP"
 requires-python = ">=3.15"
 
+[project.optional-dependencies]
+unix = ["cryptography>=46"]
+
 [project.scripts]
 dgpctl = "dgpctl:main"
+dgp-unixd = "dgp_unix:main"
+dgp-authorized-keys = "dgp_unix:authorized_keys_main"
 
 [build-system]
 requires = ["setuptools>=80"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-py-modules = ["dgp_client", "dgpctl"]
+py-modules = ["dgp_client", "dgpctl", "dgp_unix"]

@@ -64,7 +64,12 @@ pub fn configure(routes: &mut web::ServiceConfig) {
             web::post().to(passkey_finish),
         )
         .route("/credential-updates/current/remove", web::post().to(remove))
-        .route("/credential-updates/current/commit", web::post().to(commit));
+        .route("/credential-updates/current/commit", web::post().to(commit))
+        .route("/credential-updates/current/ssh", web::put().to(stage_ssh))
+        .route(
+            "/credential-updates/current/unix-password",
+            web::put().to(stage_unix_password),
+        );
 }
 
 /// Invitation lifetime; extensions are bounded even for administrators.
@@ -205,6 +210,9 @@ async fn start_authenticated(
     state: web::Data<AppState>,
     id: web::Path<Uuid>,
 ) -> Result<HttpResponse, ApiError> {
+    if matches!(actor, Operator::Service(_)) {
+        return Err(ApiError::Forbidden);
+    }
     let tx = state.db.begin().await?;
     groups::lock_graph(&tx).await?;
     let access = actor.credential_write(&tx, *id, true).await?;
@@ -248,9 +256,18 @@ struct Addition {
 }
 /// Edits are applied together, so cancellation leaves existing credentials untouched.
 #[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
 struct Staged {
+    ssh: std::collections::BTreeMap<String, Option<Value>>,
+    unix_password: Option<UnixPasswordStage>,
     add: Vec<Addition>,
     remove: Vec<Uuid>,
+}
+/// Encrypted staged machine credential, with a retained length for commit-time policy checks.
+#[derive(Serialize, Deserialize)]
+struct UnixPasswordStage {
+    material: Option<String>,
+    length: usize,
 }
 /// Server-held edit context with the original authority binding.
 struct Edit {
@@ -285,7 +302,7 @@ async fn edit(tx: &DatabaseTransaction, token: &str) -> Result<Edit, ApiError> {
         // Invitations issued by a named administrator retain current reset authority.
         if actor != "bootstrap" {
             let issuer = Uuid::parse_str(&actor).map_err(|_| ApiError::Unavailable)?;
-            live_person(tx, issuer).await?;
+            sql::one(tx,"SELECT id FROM dgp_live_account WHERE id=$1 AND (valid_from IS NULL OR valid_from<=now()) AND (expires_at IS NULL OR expires_at>now())",vec![issuer.into()]).await?.ok_or(ApiError::Unauthorized)?;
             let roles = groups::memberships(tx, issuer).await?;
             let admin = roles.iter().any(|g| g.name == "idm_people_admins");
             let helper = roles
@@ -345,7 +362,15 @@ async fn update_status(
 ) -> Result<HttpResponse, ApiError> {
     let tx = state.db.begin().await?;
     let edit = edit(&tx, &token.0).await?;
-    let result = json!({"person":edit.person,"unsaved":!edit.staged.add.is_empty() || !edit.staged.remove.is_empty(),"add":edit.staged.add.iter().map(|a| json!({"uuid":a.id,"label":a.label,"kind":a.kind})).collect::<Vec<_>>(),"remove":edit.staged.remove,"pending":edit.pending.is_some()});
+    let existing=sql::all(&tx,"SELECT id,label,kind FROM credential WHERE person_id=$1 AND revoked_at IS NULL ORDER BY created_at",vec![edit.person.into()]).await?.iter().map(|r|Ok(json!({"uuid":r.try_get::<Uuid>("","id")?,"label":r.try_get::<String>("","label")?,"kind":r.try_get::<String>("","kind")?}))).collect::<Result<Vec<_>,sea_orm::DbErr>>()?;
+    let posix = sql::one(
+        &tx,
+        "SELECT entry_id FROM unix_identity WHERE entry_id=$1",
+        vec![edit.person.into()],
+    )
+    .await?
+    .is_some();
+    let result = json!({"person":edit.person,"unsaved":!edit.staged.add.is_empty() || !edit.staged.remove.is_empty() || !edit.staged.ssh.is_empty() || edit.staged.unix_password.is_some(),"add":edit.staged.add.iter().map(|a| json!({"uuid":a.id,"label":a.label,"kind":a.kind})).collect::<Vec<_>>(),"remove":edit.staged.remove,"pending":edit.pending.is_some(),"existing":existing,"ssh_existing":crate::unix::keys(&tx,edit.person).await?,"ssh":edit.staged.ssh.iter().map(|(label,key)|json!({"label":label,"remove":key.is_none()})).collect::<Vec<_>>(),"unix_password":edit.staged.unix_password.as_ref().map(|p|if p.material.is_some(){"set"}else{"remove"}),"posix":posix});
     tx.commit().await?;
     Ok(HttpResponse::Ok().json(result))
 }
@@ -365,21 +390,40 @@ async fn cancel(state: web::Data<AppState>, token: EditToken) -> Result<HttpResp
 }
 
 /// Enforce strength, account-specific patterns and the current group minimum.
-async fn check_password(
+pub(crate) async fn check_password(
     tx: &DatabaseTransaction,
     person: Uuid,
     password: &str,
+    floor: u32,
 ) -> Result<(), ApiError> {
+    let digest = ring::digest::digest(&ring::digest::SHA256, password.as_bytes());
+    let hash = digest
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    if sql::one(
+        tx,
+        "SELECT hash FROM breached_password WHERE hash=$1",
+        vec![hash.into()],
+    )
+    .await?
+    .is_some()
+    {
+        return Err(ApiError::Invalid(
+            "password appears in the mandatory exposed-password list; choose a different password",
+        ));
+    }
     let policy = groups::effective_policy(tx, person).await?;
     let length = password.chars().count();
-    if length < policy.password_minimum_length.max(10) as usize || length > 128 {
+    if length < policy.password_minimum_length.max(floor) as usize || length > 128 {
         return Err(ApiError::Invalid(
-            "password must meet account minimum, at least 10 and at most 128 characters",
+            "password must meet account minimum, credential-specific floor and at most 128 characters",
         ));
     }
     let row = sql::one(
         tx,
-        "SELECT name,display_name,mail FROM person WHERE id=$1",
+        "SELECT name,display_name,mail FROM dgp_live_account WHERE id=$1",
         vec![person.into()],
     )
     .await?
@@ -450,7 +494,7 @@ async fn mfa_start(
     label(&input.label)?;
     let tx = state.db.begin().await?;
     let mut edit = edit(&tx, &token.0).await?;
-    check_password(&tx, edit.person, &input.password).await?;
+    check_password(&tx, edit.person, &input.password, 10).await?;
     let secret = totp_rs::Secret::from(security::random::<20>()?).to_base32();
     let password = security::hash_password(input.password.clone()).await?;
     let material = state.secrets.seal(
@@ -739,6 +783,49 @@ async fn commit(state: web::Data<AppState>, token: EditToken) -> Result<HttpResp
         sql::exec(&tx, "INSERT INTO credential(id,person_id,label,kind,material,webauthn_id,last_totp_step) VALUES($1,$2,$3,$4,$5,$6,$7)", vec![addition.id.into(),edit.person.into(),addition.label.clone().into(),addition.kind.clone().into(),addition.material.clone().into(),addition.webauthn_id.clone().into(),addition.last_totp_step.into()]).await?;
         event(&tx, edit.person, Some(addition.id), "credential.enrolled").await?;
     }
+    for (label, key) in &edit.staged.ssh {
+        if let Some(key) = key {
+            sql::exec(&tx,"INSERT INTO ssh_public_key(entry_id,label,public_key,fingerprint) VALUES($1,$2,$3,$4) ON CONFLICT(entry_id,label) DO UPDATE SET public_key=EXCLUDED.public_key,fingerprint=EXCLUDED.fingerprint,created_at=now()",vec![edit.person.into(),label.clone().into(),key["public_key"].as_str().ok_or(ApiError::Unavailable)?.into(),key["fingerprint"].as_str().ok_or(ApiError::Unavailable)?.into()]).await?;
+        } else {
+            sql::exec(
+                &tx,
+                "DELETE FROM ssh_public_key WHERE entry_id=$1 AND label=$2",
+                vec![edit.person.into(), label.clone().into()],
+            )
+            .await?;
+        }
+    }
+    let key_count: i64 = sql::one(
+        &tx,
+        "SELECT count(*) AS n FROM ssh_public_key WHERE entry_id=$1",
+        vec![edit.person.into()],
+    )
+    .await?
+    .ok_or(ApiError::Unavailable)?
+    .try_get("", "n")?;
+    if key_count > 64 {
+        return Err(ApiError::Invalid("at most 64 SSH keys per account"));
+    }
+    if let Some(password) = &edit.staged.unix_password {
+        if let Some(material) = &password.material {
+            if password.length < policy.password_minimum_length.max(15) as usize {
+                return Err(ApiError::Invalid(
+                    "machine password no longer meets account policy",
+                ));
+            }
+            sql::exec(&tx,"INSERT INTO unix_password(entry_id,material) VALUES($1,$2) ON CONFLICT(entry_id) DO UPDATE SET material=EXCLUDED.material,changed_at=now(),failures=0,locked_until=NULL,last_failure=NULL",vec![edit.person.into(),material.clone().into()]).await?;
+        } else {
+            sql::exec(
+                &tx,
+                "DELETE FROM unix_password WHERE entry_id=$1",
+                vec![edit.person.into()],
+            )
+            .await?;
+        }
+    }
+    if !edit.staged.ssh.is_empty() || edit.staged.unix_password.is_some() {
+        event(&tx, edit.person, None, "credential.machine_committed").await?;
+    }
     if let Some(hash) = edit.reset {
         sql::exec(
             &tx,
@@ -779,7 +866,88 @@ async fn softlock_reset(
         vec![(*id).into()],
     )
     .await?;
+    sql::exec(
+        &tx,
+        "UPDATE unix_password SET failures=0,locked_until=NULL,last_failure=NULL WHERE entry_id=$1",
+        vec![(*id).into()],
+    )
+    .await?;
     event(&tx, *id, None, "credential.softlock_reset").await?;
     tx.commit().await?;
     Ok(HttpResponse::NoContent().finish())
+}
+
+/// A null public key stages deletion; labels remain explicit and bounded.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SshStageInput {
+    label: String,
+    public_key: Option<String>,
+}
+/// Keep SSH edits within the same cancellable, authority-bound enrollment transaction.
+async fn stage_ssh(
+    state: web::Data<AppState>,
+    token: EditToken,
+    input: web::Json<SshStageInput>,
+) -> Result<HttpResponse, ApiError> {
+    if input.label.is_empty() || input.label.len() > 64 || input.label.chars().any(char::is_control)
+    {
+        return Err(ApiError::Invalid("invalid SSH key label"));
+    }
+    let key = input
+        .public_key
+        .as_ref()
+        .map(|value| crate::unix::validated_key(&input.label, value))
+        .transpose()?;
+    let tx = state.db.begin().await?;
+    let mut edit = edit(&tx, &token.0).await?;
+    if edit.staged.ssh.len() >= 64 && !edit.staged.ssh.contains_key(&input.label) {
+        return Err(ApiError::Invalid("at most 64 SSH edits per session"));
+    }
+    edit.staged.ssh.insert(input.label.clone(), key);
+    save(&tx, &edit).await?;
+    tx.commit().await?;
+    Ok(HttpResponse::Ok().json(json!({"unsaved":true})))
+}
+/// A null password stages removal, without accepting a precomputed password hash.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnixPasswordInput {
+    password: Option<String>,
+}
+/// Stage only encrypted password material; recheck the inherited length floor at commit.
+async fn stage_unix_password(
+    state: web::Data<AppState>,
+    token: EditToken,
+    input: web::Json<UnixPasswordInput>,
+) -> Result<HttpResponse, ApiError> {
+    let tx = state.db.begin().await?;
+    let mut edit = edit(&tx, &token.0).await?;
+    let mut staged = UnixPasswordStage {
+        material: None,
+        length: 0,
+    };
+    if let Some(password) = &input.password {
+        sql::one(
+            &tx,
+            "SELECT entry_id FROM unix_identity WHERE entry_id=$1",
+            vec![edit.person.into()],
+        )
+        .await?
+        .ok_or(ApiError::Invalid(
+            "enable POSIX before setting a machine password",
+        ))?;
+        check_password(&tx, edit.person, password, 15).await?;
+        let hash = security::hash_password(password.clone()).await?;
+        staged.material = Some(
+            state
+                .secrets
+                .seal(&format!("unix-password:{}", edit.person), &hash)?,
+        );
+        staged.length = password.chars().count();
+    }
+    edit.staged.unix_password = Some(staged);
+    save(&tx, &edit).await?;
+    tx.commit().await?;
+    Ok(HttpResponse::Ok().json(json!({"unsaved":true})))
 }

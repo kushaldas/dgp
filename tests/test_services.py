@@ -103,3 +103,28 @@ def test_service_expiry_deletion_and_no_interactive_credentials(api, anonymous, 
         assert statuses.status == 404
     finally:
         client.dispose()
+
+
+def test_machine_onboarding_invitation_preserves_live_issuer_authority(api, anonymous, owner, person_data, playwright, base_url):
+    from test_auth import update
+    machine = service(api, owner)
+    role = grant(api, {'uuid': machine['uuid']}, 'idm_people_on_boarding')
+    issued = token(anonymous, machine, readwrite=True)
+    client = playwright.request.new_context(base_url=base_url, extra_http_headers={'Authorization': 'Bearer ' + issued['token']})
+    recipient = playwright.request.new_context(base_url=base_url)
+    try:
+        person = client.post('/api/v1/persons', data=dict(person_data, name='onboard_' + uuid4().hex)).json()
+        assert client.post(f"/api/v1/persons/{person['uuid']}/credential-updates").status == 403
+        reset = client.post(f"/api/v1/persons/{person['uuid']}/credential-reset", data={})
+        assert reset.status == 201
+        started = recipient.post('/api/v1/credential-updates', data={'reset_token': reset.json()['token']})
+        assert started.status == 201
+        edit = started.json()['token']
+        assert update(recipient, edit, method='get').status == 200
+        current = api.get('/api/v1/groups/' + role['uuid']).json()
+        members = api.get('/api/v1/groups/' + role['uuid'] + '/members').json()['items']
+        assert replace_members(api, current, [member['uuid'] for member in members if member['uuid'] != machine['uuid']]).status == 200
+        assert update(recipient, edit, method='get').status == 403
+    finally:
+        recipient.dispose()
+        client.dispose()

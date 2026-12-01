@@ -1,0 +1,16 @@
+uri = "https://identity.example.com"
+ca_path = "/etc/dgp/ca.pem"
+socket_path = "/run/dgp/unixd.sock"
+cache_path = "/var/lib/dgp-unixd"
+cache_timeout = 300
+# Cached authorizations can outlive a remote revocation until this deadline.
+offline_timeout = 86400
+request_timeout = 5
+home_attr = "uuid"
+home_prefix = "/home"
+default_shell = "/bin/sh"
+
+[provider]
+pam_allowed_login_groups = ["linux_users"]
+# Required only if anonymous directory reads have been disabled.
+# service_account_token_path = "/etc/dgp/unixd-token"

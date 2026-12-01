@@ -10,6 +10,9 @@ anyhow = "1"
 argon2 = "0.6"
 base64 = "0.22"
 ring = "0.17"
+ssh-key = { version = "0.6.7", features = ["std"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+roxmltree = "0.21"
 totp-rs = { version = "6", features = ["std", "otpauth"] }
 webauthn-rs = { version = "0.6.2", features = ["danger-allow-state-serialisation"] }
 zxcvbn = "3.1"

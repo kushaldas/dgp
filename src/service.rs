@@ -37,6 +37,7 @@ async fn record(
 pub async fn create(
     db: &DatabaseConnection,
     actor: &Operator,
+    secrets: &crate::security::Secrets,
     input: PersonInput,
 ) -> Result<person::Model, ApiError> {
     let input = input.validate()?;
@@ -49,8 +50,10 @@ pub async fn create(
     {
         return Err(ApiError::Forbidden);
     }
+    let id = Uuid::new_v4();
+    crate::system::reserve(&tx, secrets, id, &input.name).await?;
     let person = person::ActiveModel {
-        id: Set(Uuid::new_v4()),
+        id: Set(id),
         name: Set(input.name),
         display_name: Set(input.display_name),
         legal_name: Set(input.legal_name),
@@ -95,6 +98,7 @@ async fn locked(
 pub async fn update(
     db: &DatabaseConnection,
     actor: &Operator,
+    secrets: &crate::security::Secrets,
     id: Uuid,
     revision: i64,
     input: PersonInput,
@@ -134,6 +138,7 @@ pub async fn update(
     }
     let mut history = current.name_history.clone();
     if current.name != input.name {
+        crate::system::reserve(&tx, secrets, id, &input.name).await?;
         history
             .as_array_mut()
             .ok_or(ApiError::Unavailable)?

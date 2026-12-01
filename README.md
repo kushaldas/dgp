@@ -7,7 +7,8 @@ Implemented slices include the person directory, nested groups and delegated
 management, inherited policies, staged passkey and password/TOTP enrollment,
 read-only sessions with reauthentication for writes, PII projections, owned service
 accounts and API tokens, a simple white account portal, a Python CLI, and OpenAPI
-with self-hosted Swagger UI. Protocol integrations and the other remaining work
+with self-hosted Swagger UI, domain branding and name policy, database maintenance,
+and [POSIX/SSH host integration](docs/unix.md). Protocol integrations and the other remaining work
 are tracked explicitly below.
 
 The files in [features/](features/README.md) describe the target platform. They

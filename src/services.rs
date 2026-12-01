@@ -21,6 +21,7 @@ struct Service {
     id: Uuid,
     name: String,
     display_name: String,
+    name_history: Value,
     mail: Value,
     entry_managed_by: Uuid,
     valid_from: Option<DateTime<Utc>>,
@@ -133,6 +134,9 @@ async fn manage(
     token_operation: bool,
     write: bool,
 ) -> Result<Access, ApiError> {
+    if service.name == "anonymous" {
+        return Err(ApiError::Forbidden);
+    }
     let access = actor.access(tx).await?;
     if write && !access.writable {
         return Err(ApiError::Forbidden);
@@ -233,6 +237,7 @@ async fn create(
     access.write("idm_service_account_admins")?;
     owner_exists(&tx, owner).await?;
     let id = Uuid::new_v4();
+    crate::system::reserve(&tx, &state.secrets, id, &input.name).await?;
     sql::exec(&tx,"INSERT INTO service_account(id,name,display_name,mail,entry_managed_by,valid_from,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7)",vec![id.into(),input.name.into(),input.display_name.into(),json!(input.mail).into(),owner.into(),input.valid_from.into(),input.expires_at.into()]).await?;
     audit(&tx, id, &access, "service.create", 1).await?;
     let result = account(&tx, id).await?;
@@ -296,7 +301,10 @@ async fn update(
     if current.revision != revision.revision {
         return Err(ApiError::Conflict);
     }
-    sql::exec(&tx,"UPDATE service_account SET name=$2,display_name=$3,mail=$4,valid_from=$5,expires_at=$6,revision=revision+1,updated_at=now() WHERE id=$1",vec![(*id).into(),input.name.into(),input.display_name.into(),json!(input.mail).into(),input.valid_from.into(),input.expires_at.into()]).await?;
+    if current.name != input.name {
+        crate::system::reserve(&tx, &state.secrets, *id, &input.name).await?;
+    }
+    sql::exec(&tx,"UPDATE service_account SET name_history=CASE WHEN name<>$2 THEN name_history || jsonb_build_array(name) ELSE name_history END,name=$2,display_name=$3,mail=$4,valid_from=$5,expires_at=$6,revision=revision+1,updated_at=now() WHERE id=$1",vec![(*id).into(),input.name.into(),input.display_name.into(),json!(input.mail).into(),input.valid_from.into(),input.expires_at.into()]).await?;
     let result = account(&tx, *id).await?;
     audit(&tx, *id, &access, "service.update", result.revision).await?;
     tx.commit().await?;

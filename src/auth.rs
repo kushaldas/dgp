@@ -74,7 +74,9 @@ impl Access {
     }
     /// Full personal data is visible to the subject or the PII-reading role.
     pub fn pii(&self, target: Uuid) -> bool {
-        self.person == Some(target) || self.has("idm_people_pii_read")
+        self.person == Some(target)
+            || self.has("idm_people_pii_read")
+            || self.has("idm_people_admins")
     }
     /// Mail has its own integration capability without granting legal-name access.
     pub fn mail(&self, target: Uuid) -> bool {

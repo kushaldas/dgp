@@ -16,6 +16,7 @@ use serde::{Serialize, de::DeserializeOwned};
 pub struct Secrets {
     encryption: aead::LessSafeKey,
     signing: hmac::Key,
+    names: hmac::Key,
 }
 
 impl Secrets {
@@ -31,7 +32,13 @@ impl Secrets {
         Ok(Self {
             encryption: aead::LessSafeKey::new(key),
             signing: hmac::Key::new(hmac::HMAC_SHA256, &derive(b"dgp:sessions:v1")),
+            names: hmac::Key::new(hmac::HMAC_SHA256, &derive(b"dgp:name-memorial:v1")),
         })
+    }
+
+    /// Keyed name digest prevents offline dictionary recovery of memorial records.
+    pub fn name_hash(&self, name: &str) -> String {
+        URL_SAFE_NO_PAD.encode(hmac::sign(&self.names, name.as_bytes()).as_ref())
     }
 
     /// Encrypt JSON with a new nonce and an explicit purpose binding.

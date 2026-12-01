@@ -1,0 +1,104 @@
+import json
+from pathlib import Path
+uuid = {'type': 'string', 'format': 'uuid'}
+text = {'type': 'string'}
+nullable_date = {'type': ['string', 'null'], 'format': 'date-time'}
+def obj(properties, required=()):
+ return {'type':'object','additionalProperties':False,'properties':properties,'required':list(required)}
+schemas = {}
+schemas['PersonInput'] = obj({'name':{'type':'string','maxLength':64},'display_name':{'type':'string','maxLength':256},'legal_name':{'type':['string','null'],'maxLength':256},'mail':{'type':'array','maxItems':16,'items':{'type':'string','format':'email'}},'valid_from':nullable_date,'expires_at':nullable_date},['name','display_name'])
+schemas['GroupInput'] = obj({'name':text,'description':text,'mail':{'type':'array','items':text},'entry_managed_by':{'type':['string','null'],'format':'uuid'}},['name'])
+schemas['GroupDetails'] = obj({k:v for k,v in schemas['GroupInput']['properties'].items() if k!='entry_managed_by'},['name'])
+schemas['ServiceInput'] = obj({**{k:v for k,v in schemas['PersonInput']['properties'].items() if k!='legal_name'},'entry_managed_by':uuid},['name','display_name','entry_managed_by'])
+schemas['ServiceDetails'] = obj({k:v for k,v in schemas['ServiceInput']['properties'].items() if k!='entry_managed_by'},['name','display_name'])
+schemas['Policy'] = obj({'auth_expiry':{'type':'integer','minimum':1,'maximum':31536000},'privilege_expiry':{'type':'integer','minimum':1,'maximum':3600},'password_minimum_length':{'type':'integer','minimum':1,'maximum':128},'credential_type_minimum':{'type':'string','enum':['any','mfa','passkey','attested_passkey']},'webauthn_attestation_ca_list':{'type':'array','items':text,'uniqueItems':True},'limit_search_max_results':{'type':'integer','minimum':1,'maximum':100000},'limit_search_max_filter_test':{'type':'integer','minimum':1,'maximum':1000000},'allow_primary_cred_fallback':{'type':'boolean'}})
+schemas['Error'] = obj({'error':text},['error'])
+paths={}
+def route(path, method, summary, body=None, public=False, edit=False, revision=False, page=False, status='200'):
+ path='/api/v1'+path
+ op={'summary':summary,'operationId':method+'_'+path.replace('/','_').replace('{','').replace('}','').replace('-','_'),'responses':{status:{'description':'Success'},'400':{'description':'Invalid request'},'401':{'description':'Authentication required'},'403':{'description':'Capability or write privilege required'},'409':{'description':'Conflicting name or stale revision'},'503':{'description':'Directory unavailable'}}}
+ op['tags']=[path.split('/')[3]]
+ if public: op['security']=[]
+ if edit: op['security']=[{'credentialUpdate':[]}]
+ params=[]
+ for part in path.split('/'):
+  if part.startswith('{'): params.append({'name':part[1:-1],'in':'path','required':True,'schema':text if part in ('{entry}','{label}') else uuid})
+ if revision: params.append({'name':'revision','in':'query','required':True,'schema':{'type':'integer','minimum':1}})
+ if page: params.extend([{'name':'limit','in':'query','schema':{'type':'integer','minimum':1,'maximum':100,'default':50}},{'name':'after','in':'query','schema':uuid}])
+ if params: op['parameters']=params
+ if body is not None: op['requestBody']={'required':True,'content':{'application/json':{'schema':{'$ref':'#/components/schemas/'+body} if isinstance(body,str) else body}}}
+ paths.setdefault(path,{})[method]=op
+for collection,body in [('persons','PersonInput'),('groups','GroupInput'),('service-accounts','ServiceInput')]:
+ route('/'+collection,'get','List live '+collection,page=True)
+ route('/'+collection,'post','Create '+collection,body,status='201')
+ route('/'+collection+'/{id}','get','Get live entry')
+ route('/'+collection+'/{id}','put','Replace editable attributes',{'persons':'PersonInput','groups':'GroupDetails','service-accounts':'ServiceDetails'}[collection],revision=True)
+ route('/'+collection+'/{id}','delete','Delete entry',revision=True,status='204' if collection=='service-accounts' else '200')
+for base in ['/recycle-bin','/groups/{id}/members']:
+ route(base,'get','List directory records',page=True)
+route('/recycle-bin/{id}','get','Inspect recycled person')
+route('/recycle-bin/{id}/revive','post','Revive person',revision=True)
+route('/groups/{id}/members','put','Replace direct membership',obj({'members':{'type':'array','maxItems':512,'uniqueItems':True,'items':uuid}},['members']),revision=True)
+for collection in ['groups','service-accounts']:
+ route('/'+collection+'/{id}/manager','put','Change entry manager',obj({'entry_managed_by':{'type':['string','null'] if collection=='groups' else 'string','format':'uuid'}},['entry_managed_by']),revision=True)
+route('/groups/{id}/policy','put','Set complete explicit policy','Policy',revision=True)
+route('/groups/{id}/policy','delete','Remove explicit policy',revision=True)
+for field in ['memberof','policy']:
+ route('/entries/{id}/'+field,'get','Read effective '+field)
+route('/auth/start','post','Begin login or same-credential step-up',obj({'name':text,'credential':{'type':['string','null'],'format':'uuid'},'reauth':{'type':'boolean','default':False}},['name']),public=True)
+for path,prop in [('totp','code'),('password','password')]:
+ route('/auth/'+path,'post','Continue server-held authentication challenge',obj({prop:{'type':'string','writeOnly':True}},[prop]),public=True)
+route('/auth/passkey','post','Complete WebAuthn assertion',{'type':'object','description':'WebAuthn PublicKeyCredential response; challenge state stays on the server.'},public=True)
+route('/auth/session','get','Inspect current session and capabilities')
+route('/auth/logout','post','Revoke current session',status='204')
+route('/persons/{id}/sessions','get','List session metadata')
+route('/persons/{id}/sessions/{session}','delete','Revoke an account session',status='204')
+route('/system/revoke-sessions','post','Revoke domain sessions',status='204')
+route('/bootstrap/complete','post','Permanently retire bootstrap authentication',status='204')
+route('/persons/{id}/credential-reset','post','Issue a single-use enrollment invitation',obj({'ttl':{'type':'integer','minimum':1,'maximum':86400,'default':3600}}),status='201')
+route('/persons/{id}/credential-updates','post','Begin authenticated credential editing',status='201')
+route('/persons/{id}/credentials','get','Inspect enrolled credential metadata')
+route('/persons/{id}/softlock-reset','post','Clear credential soft locks',status='204')
+route('/credential-updates','post','Exchange enrollment invitation',obj({'reset_token':{'type':'string','writeOnly':True}},['reset_token']),public=True,status='201')
+route('/credential-updates/current','get','Inspect staged changes',edit=True)
+route('/credential-updates/current','delete','Cancel staged changes',edit=True,status='204')
+route('/credential-updates/current/mfa/start','post','Begin password and TOTP enrollment',obj({'label':text,'password':{'type':'string','writeOnly':True,'maxLength':128}},['label','password']),edit=True)
+route('/credential-updates/current/mfa/finish','post','Prove newly enrolled TOTP device',obj({'code':text},['code']),edit=True)
+route('/credential-updates/current/passkey/start','post','Begin passkey registration',obj({'label':text},['label']),edit=True)
+route('/credential-updates/current/passkey/finish','post','Verify passkey registration',{'type':'object','description':'WebAuthn registration PublicKeyCredential response.'},edit=True)
+route('/credential-updates/current/remove','post','Stage a credential removal',obj({'credential':uuid},['credential']),edit=True)
+route('/credential-updates/current/commit','post','Commit all staged changes atomically',edit=True)
+route('/service-accounts/{id}/tokens','get','List owned service token metadata')
+route('/service-accounts/{id}/tokens','post','Issue an owned service token',obj({'label':text,'expires_at':nullable_date,'readwrite':{'type':'boolean','default':False},'compact':{'type':'boolean','default':False}},['label']),status='201')
+route('/service-accounts/{id}/tokens/{token}','delete','Revoke one owned service token',status='204')
+route('/schema','get','Inspect supported entry attribute schemas')
+route('/system/domain','get','Inspect domain configuration')
+route('/system/domain','put','Replace domain settings',obj({'display_name':text,'allow_easter_eggs':{'type':'boolean'},'hmac_name_feature':{'type':'boolean'},'revision':{'type':'integer'}},['display_name','revision']))
+route('/system/denied-names','get','List denied and intrinsic reserved names')
+route('/system/denied-names','put','Replace configurable denied names',obj({'names':{'type':'array','items':text}},['names']),status='204')
+route('/system/anonymous','get','Inspect anonymous visibility window')
+route('/system/anonymous','put','Set anonymous visibility window',obj({'valid_from':nullable_date,'expires_at':nullable_date}),status='204')
+route('/system/breached-passwords','post','Import exposed-password digests',obj({'sha256':{'type':'array','maxItems':128,'items':{'type':'string','pattern':'^[0-9a-fA-F]{64}$'}}},['sha256']),status='204')
+route('/system/domain/image','put','Upload validated domain image',status='204')
+paths['/api/v1/system/domain/image']['put']['requestBody']={'required':True,'content':{'application/octet-stream':{'schema':{'type':'string','format':'binary'}}}}
+route('/system/domain/image','delete','Remove domain image',status='204')
+for collection in ['persons','groups']:
+ route('/public/'+collection,'get','Read anonymous public directory projection',public=True,page=True)
+ route('/public/'+collection+'/{entry}','get','Read public entry by UUID or name',public=True)
+ paths['/api/v1/public/'+collection+'/{entry}']['get']['parameters'][0]['schema']={'type':'string'}
+route('/entries/{id}/posix','get','Read POSIX identity',public=True)
+route('/entries/{id}/posix','put','Enable or update POSIX identity',obj({'gidnumber':{'type':['integer','null'],'minimum':1,'maximum':2147483647},'shell':{'type':['string','null']},'revision':{'type':'integer','minimum':0}},['revision']))
+route('/entries/{id}/ssh','get','List labeled public keys')
+route('/entries/{id}/ssh/{label}','put','Store validated OpenSSH public key',obj({'public_key':text},['public_key']))
+route('/entries/{id}/ssh/{label}','delete','Revoke one labeled SSH key',status='204')
+route('/entries/{id}/unix-password','put','Set isolated machine password',obj({'password':{'type':'string','writeOnly':True,'minLength':15,'maxLength':128}},['password']),status='204')
+route('/entries/{id}/unix-password','delete','Remove machine password',status='204')
+for collection in ['accounts','groups']:
+ route('/unix/'+collection,'get','Enumerate host identities',page=True,public=True)
+ route('/unix/'+collection+'/{entry}','get','Resolve host identity by name, UUID or number',public=True)
+route('/unix/ssh/{entry}','get','Resolve SSH keys for a valid account',public=True)
+route('/unix/authenticate','post','Prove a machine password without creating a web session',obj({'name':text,'password':{'type':'string','writeOnly':True}},['name','password']),public=True)
+route('/credential-updates/current/ssh','put','Stage labeled SSH key addition or removal',obj({'label':text,'public_key':{'type':['string','null']}},['label']),edit=True)
+route('/credential-updates/current/unix-password','put','Stage machine password change or removal',obj({'password':{'type':['string','null'],'writeOnly':True}},[]),edit=True)
+doc={'openapi':'3.1.0','info':{'title':'DGP Directory API','version':'0.1.0','description':'Versioned directory API. Sessions start read-only; reauthenticate with the original credential before writes. Personal data is projected according to current roles.'},'servers':[{'url':'/'}],'security':[{'bearer':[]},{'sessionCookie':[]}],'paths':paths,'components':{'securitySchemes':{'bearer':{'type':'http','scheme':'bearer'},'sessionCookie':{'type':'apiKey','in':'cookie','name':'__Host-dgp-session'},'credentialUpdate':{'type':'apiKey','in':'header','name':'X-DGP-Credential-Update'}},'schemas':schemas}}
+Path('docs/openapi.json').write_text(json.dumps(doc,indent=2)+'\n')

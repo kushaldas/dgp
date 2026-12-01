@@ -1,8 +1,7 @@
 //! Start the DGP identity directory using Tunnelbana's reusable server.
 
-use dgp::{api, auth::BootstrapToken, config, migration::Migrator};
+use dgp::{api, auth::BootstrapToken, config};
 use sea_orm::{ConnectOptions, Database};
-use sea_orm_migration::MigratorTrait;
 use std::time::Duration;
 use tunnelbana_runtime::{ServerBuilder, actix_web::web, core::config::ProxyConfig};
 
@@ -25,21 +24,25 @@ async fn run() -> anyhow::Result<()> {
         .acquire_timeout(Duration::from_secs(5))
         .sqlx_logging(false);
     let db = Database::connect(options).await?;
-    // Schema changes have an explicit command so app restarts never race DDL.
-    if std::env::args().nth(1).as_deref() == Some("migrate") {
-        Migrator::up(&db, None).await?;
-        return Ok(());
-    }
-    config::require_current_schema(&db).await?;
     let origin = std::env::var("DGP_ORIGIN").unwrap_or_else(|_| config.base_url.clone());
     let origin_url = url::Url::parse(&origin)?;
     anyhow::ensure!(
         origin_url.scheme() == "https"
+            && origin_url.host_str().is_some()
+            && origin_url.username().is_empty()
+            && origin_url.password().is_none()
             && origin_url.path() == "/"
             && origin_url.query().is_none()
             && origin_url.fragment().is_none(),
         "DGP_ORIGIN must be an HTTPS origin"
     );
+    let origin = origin_url.origin().ascii_serialization();
+    let arguments = std::env::args().skip(1).collect::<Vec<_>>();
+    if !arguments.is_empty() && arguments != ["serve"] {
+        return dgp::maintenance::command(&db, &arguments, &origin).await;
+    }
+    config::require_current_schema(&db).await?;
+    dgp::maintenance::verify_origin(&db, &origin).await?;
     let webauthn = webauthn_rs::WebauthnBuilder::new(
         origin_url
             .host_str()
@@ -50,11 +53,20 @@ async fn run() -> anyhow::Result<()> {
     .build()?;
     let secrets =
         dgp::security::Secrets::new(&std::fs::read(std::env::var("DGP_STATE_KEY_FILE")?)?)?;
+    let override_css = match std::env::var("DGP_CSS_OVERRIDE") {
+        Ok(path) => std::fs::read_to_string(path)?,
+        Err(_) => String::new(),
+    };
+    anyhow::ensure!(
+        override_css.len() <= 65536,
+        "CSS override must be at most 64 KiB"
+    );
     let state = web::Data::new(api::AppState {
         db,
         token,
         secrets,
         origin,
+        override_css,
         webauthn,
     });
     ServerBuilder::new()

@@ -13,6 +13,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20261201_000002_groups::Migration),
             Box::new(m20261201_000003_auth::Migration),
             Box::new(m20261201_000004_services::Migration),
+            Box::new(m20261201_000005_system::Migration),
+            Box::new(m20261201_000006_unix::Migration),
         ]
     }
 }
@@ -143,6 +145,56 @@ mod m20261201_000004_services {
         }
         async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
             Err(DbErr::Custom("service migrations are irreversible".into()))
+        }
+    }
+}
+
+/// Domain policy, public identity and keyed name reservations.
+mod m20261201_000005_system {
+    use super::*;
+    /// Add settings and memorials without altering prior migration history.
+    pub struct Migration;
+    impl MigrationName for Migration {
+        fn name(&self) -> &str {
+            "m20261201_000005_system"
+        }
+    }
+    #[async_trait::async_trait]
+    impl MigrationTrait for Migration {
+        async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+            manager
+                .get_connection()
+                .execute_unprepared(include_str!("../migrations/0005_system.sql"))
+                .await?;
+            Ok(())
+        }
+        async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+            Err(DbErr::Custom("domain migrations are irreversible".into()))
+        }
+    }
+}
+
+/// Shared POSIX number allocation and isolated machine credentials.
+mod m20261201_000006_unix {
+    use super::*;
+    /// Register the Unix schema after the domain settings migration.
+    pub struct Migration;
+    impl MigrationName for Migration {
+        fn name(&self) -> &str {
+            "m20261201_000006_unix"
+        }
+    }
+    #[async_trait::async_trait]
+    impl MigrationTrait for Migration {
+        async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+            manager
+                .get_connection()
+                .execute_unprepared(include_str!("../migrations/0006_unix.sql"))
+                .await?;
+            Ok(())
+        }
+        async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+            Err(DbErr::Custom("Unix migrations are irreversible".into()))
         }
     }
 }

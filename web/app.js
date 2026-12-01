@@ -97,14 +97,22 @@ async function refreshEdits() {
   $('pending-list').replaceChildren();
   for (const addition of state.add) $('pending-list').append(row('Add ' + addition.label, addition.kind, 'Undo', async () => { await api('/credential-updates/current/remove', 'POST', { credential: addition.uuid }, true); await refreshEdits(); }));
   for (const removal of state.remove) $('pending-list').append(row('Remove credential', removal));
+  $('existing-credentials').replaceChildren();
+  for (const item of state.existing.filter(item => !state.remove.includes(item.uuid))) $('existing-credentials').append(row(item.label, item.kind, 'Remove', async () => { await api('/credential-updates/current/remove', 'POST', {credential:item.uuid}, true); await refreshEdits(); }));
+  $('ssh-existing').replaceChildren();
+  for (const item of state.ssh_existing.filter(item => !state.ssh.some(change => change.label === item.label))) $('ssh-existing').append(row(item.label, item.fingerprint, 'Remove', async () => { await api('/credential-updates/current/ssh', 'PUT', {label:item.label,public_key:null}, true); await refreshEdits(); }));
+  for (const item of state.ssh) $('pending-list').append(row((item.remove ? 'Remove SSH key ' : 'Set SSH key ') + item.label, 'Saved when you commit'));
+  if (state.unix_password) $('pending-list').append(row(state.unix_password === 'set' ? 'Set machine password' : 'Remove machine password', 'Saved when you commit'));
+  $('unix-password-section').hidden = !state.posix;
   $('commit').disabled = !state.unsaved || state.pending;
 }
 $('reset-form').onsubmit = action(async () => { const result = await api('/credential-updates', 'POST', { reset_token: $('reset-token').value.trim() }); $('reset-token').value = ''; await editor(result.token); });
 $('edit-credentials').onclick = action(async () => {
   const result = await api('/persons/' + session.person + '/credential-updates', 'POST'); await editor(result.token);
-  const existing = await api('/persons/' + session.person + '/credentials');
-  for (const item of existing) $('pending-list').append(row(item.label, item.kind, 'Remove', async () => { await api('/credential-updates/current/remove', 'POST', { credential: item.uuid }, true); await refreshEdits(); }));
 });
+$('ssh-form').onsubmit = action(async () => { await api('/credential-updates/current/ssh', 'PUT', {label:$('ssh-label').value, public_key:$('ssh-public-key').value}, true); $('ssh-public-key').value = ''; await refreshEdits(); });
+$('unix-password-form').onsubmit = action(async () => { await api('/credential-updates/current/unix-password', 'PUT', {password:$('unix-password').value}, true); $('unix-password').value = ''; await refreshEdits(); });
+$('remove-unix-password').onclick = action(async () => { await api('/credential-updates/current/unix-password', 'PUT', {password:null}, true); await refreshEdits(); });
 $('passkey-form').onsubmit = action(async () => { const challenge = await api('/credential-updates/current/passkey/start', 'POST', { label: $('passkey-label').value }, true); dirty = true; const response = await registerPasskey(challenge); await api('/credential-updates/current/passkey/finish', 'POST', response, true); await refreshEdits(); });
 $('mfa-form').onsubmit = action(async () => { const result = await api('/credential-updates/current/mfa/start', 'POST', { label: $('mfa-label').value, password: $('new-password').value }, true); $('new-password').value = ''; $('totp-secret').textContent = result.secret; $('totp-uri').href = result.uri; $('totp-setup').hidden = false; await refreshEdits(); });
 $('totp-proof').onsubmit = action(async () => { const result = await api('/credential-updates/current/mfa/finish', 'POST', { code: $('enroll-code').value.trim() }, true); $('enroll-code').value = ''; $('totp-setup').hidden = true; $('totp-secret').textContent = ''; $('totp-uri').removeAttribute('href'); $('recovery-values').textContent = result.recovery_codes.join('\n'); $('recovery-codes').hidden = false; await refreshEdits(); });
@@ -112,6 +120,7 @@ $('commit').onclick = action(async () => { await api('/credential-updates/curren
 $('cancel-edit').onclick = action(async () => { await api('/credential-updates/current', 'DELETE', undefined, true); dirty = false; editToken = null; $('recovery-values').textContent = ''; $('recovery-codes').hidden = true; if (session) await view('credentials'); else show('reset'); inform('Changes cancelled.'); });
 window.addEventListener('beforeunload', event => { if (dirty) { event.preventDefault(); event.returnValue = ''; } });
 (async () => {
+  try { const response = await fetch('/branding', {cache:'no-store'}); if (response.ok) { const brand = await response.json(); document.querySelector('.brand').textContent = brand.display_name; document.title = brand.display_name + ' | Identity directory'; if (brand.has_image) { $('brand-image').src = '/branding/image'; $('brand-image').hidden = false; } } } catch { /* Sign-in remains available if presentation settings cannot be fetched. */ }
   if (location.pathname.startsWith('/ui/reset')) { show('reset'); const token = new URLSearchParams(location.hash.slice(1)).get('token'); history.replaceState(null, '', '/ui/reset'); if (token) { $('reset-token').value = token; $('reset-form').requestSubmit(); } }
   else { try { await signedIn(); } catch { show('signin'); } }
 })();

@@ -20,6 +20,9 @@ docker compose --profile test run --rm --no-deps checks
 docker compose build app tests
 docker compose up -d --wait app
 docker compose --profile test run --rm tests
+# Exercise the packaged offline diagnostic against the same isolated database.
+docker compose run --rm migrate database verify
+docker compose run --rm migrate domain upgrade-check
 # A real process restart proves records and migrations survive application startup.
 docker compose restart app
 docker compose up -d --wait app

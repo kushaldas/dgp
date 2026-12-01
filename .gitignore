@@ -7,3 +7,6 @@ test-results/
 *.pem
 *.key
 /dgp-local-ca.crt
+
+/unix/*.so
+/unix/*.so.2

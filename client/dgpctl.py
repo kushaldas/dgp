@@ -141,6 +141,19 @@ def parser():
             for action in ['list-members', 'add-members', 'remove-members']:
                 op = commands.add_parser(action); op.add_argument('entry')
                 if action != 'list-members': op.add_argument('members', nargs='+')
+        posix = commands.add_parser('posix').add_subparsers(dest='operation', required=True)
+        for operation in ['show', 'set', 'reset-gidnumber']:
+            op = posix.add_parser(operation); op.add_argument('entry')
+            if operation == 'set':
+                op.add_argument('--gidnumber', type=int); op.add_argument('--shell')
+        if entity != 'group':
+            ssh = commands.add_parser('ssh').add_subparsers(dest='operation', required=True)
+            for operation in ['list-publickeys', 'add-publickey', 'delete-publickey']:
+                op = ssh.add_parser(operation); op.add_argument('entry')
+                if operation != 'list-publickeys': op.add_argument('label')
+                if operation == 'add-publickey': op.add_argument('key_file', help='OpenSSH public key file')
+            for operation in ['set-password', 'delete-password']:
+                posix.add_parser(operation).add_argument('entry')
         if entity == 'person':
             reset = commands.add_parser('create-reset-token'); reset.add_argument('entry'); reset.add_argument('--ttl', type=int, default=3600)
         if entity == 'service-account':
@@ -243,8 +256,38 @@ def main(argv=None):
         else: body['display_name'] = args.display_name
         if args.command == 'service-account': body['entry_managed_by'] = resolve_any(client, args.manager)['uuid']
         emit(client.request('POST', base, body), args.output); return
+    if args.action == 'posix' and args.operation == 'show':
+        kind = 'groups' if args.command == 'group' else 'accounts'
+        value = client.request('GET', '/api/v1/unix/' + kind + '/' + quote(args.entry, safe=''))
+        emit(client.request('GET', '/api/v1/entries/' + value['uuid'] + '/posix'), args.output); return
     item = resolve(client, collection, args.entry)
     target = base + '/' + item['uuid']
+    if args.action == 'posix':
+        endpoint = '/api/v1/entries/' + item['uuid']
+        if args.operation == 'show':
+            result = client.request('GET', endpoint + '/posix')
+        elif args.operation == 'set-password':
+            password = getpass.getpass('New machine password: ')
+            if password != getpass.getpass('Confirm machine password: '):
+                raise ApiError('Passwords do not match.')
+            result = client.request('PUT', endpoint + '/unix-password', {'password': password})
+        elif args.operation == 'delete-password':
+            result = client.request('DELETE', endpoint + '/unix-password')
+        else:
+            try:
+                current = client.request('GET', endpoint + '/posix')
+            except ApiError as error:
+                if error.status != 404: raise
+                current = {'revision': 0}
+            body = {'revision': current['revision'], 'shell': getattr(args, 'shell', None) or current.get('shell'), 'gidnumber': None if args.operation == 'reset-gidnumber' else (args.gidnumber if args.gidnumber is not None else current.get('gidnumber'))}
+            result = client.request('PUT', endpoint + '/posix', body)
+        emit(result, args.output); return
+    if args.action == 'ssh':
+        endpoint = '/api/v1/entries/' + item['uuid'] + '/ssh'
+        if args.operation == 'list-publickeys': result = client.request('GET', endpoint)
+        elif args.operation == 'add-publickey': result = client.request('PUT', endpoint + '/' + quote(args.label, safe=''), {'public_key': Path(args.key_file).read_text()})
+        else: result = client.request('DELETE', endpoint + '/' + quote(args.label, safe=''))
+        emit(result, args.output); return
     if args.action == 'get': result = item
     elif args.action == 'delete': result = client.request('DELETE', target + '?revision=' + str(item['revision']))
     elif args.action == 'create-reset-token': result = client.request('POST', target + '/credential-reset', {'ttl': args.ttl})

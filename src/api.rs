@@ -26,6 +26,8 @@ pub struct AppState {
     pub secrets: crate::security::Secrets,
     /// Exact HTTPS origin for WebAuthn and browser write requests.
     pub origin: String,
+    /// Optional local stylesheet, read only from operator-controlled configuration.
+    pub override_css: String,
     /// Relying-party configuration shared by registration and authentication.
     pub webauthn: webauthn_rs::Webauthn,
 }
@@ -107,6 +109,15 @@ pub fn configure(routes: &mut web::ServiceConfig) {
     routes
         .configure(crate::schema::configure)
         .route("/status", web::get().to(status))
+        .route("/branding", web::get().to(crate::system::branding))
+        .route(
+            "/branding/image",
+            web::get().to(crate::branding::domain_image),
+        )
+        .route(
+            "/ui/override.css",
+            web::get().to(crate::branding::override_css),
+        )
         .route("/ui", web::get().to(landing))
         .route("/ui/app.js", web::get().to(portal_script))
         .route("/ui/style.css", web::get().to(portal_style))
@@ -137,6 +148,9 @@ pub fn configure(routes: &mut web::ServiceConfig) {
                 .configure(crate::credentials::configure)
                 .configure(crate::login::configure)
                 .configure(crate::services::configure)
+                .configure(crate::unix::configure)
+                .configure(crate::system::configure)
+                .configure(crate::branding::configure)
                 .route("/schema", web::get().to(crate::schema::inspect))
                 .route("/persons", web::get().to(list))
                 .route("/persons", web::post().to(create))
@@ -258,7 +272,7 @@ async fn create(
     state: web::Data<AppState>,
     input: web::Json<PersonInput>,
 ) -> Result<HttpResponse, ApiError> {
-    let person = service::create(&state.db, &actor, input.into_inner()).await?;
+    let person = service::create(&state.db, &actor, &state.secrets, input.into_inner()).await?;
     Ok(HttpResponse::Created()
         .insert_header((header::LOCATION, format!("/api/v1/persons/{}", person.id)))
         .json(visible(person, &actor.access(&state.db).await?)))
@@ -312,6 +326,7 @@ async fn update(
         service::update(
             &state.db,
             &actor,
+            &state.secrets,
             *id,
             revision.revision,
             input.into_inner(),

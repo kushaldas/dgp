@@ -193,3 +193,81 @@ credential storage disabled. Authenticated `GET /api/v1/schema` describes suppor
 entry input attributes. The Python client and `dgpctl` in `client/` support verified
 TLS, named instance configuration, private session caches, login/reauth/logout,
 structured directory operations, graph output and advanced raw JSON requests.
+
+## Domain policy and public directory
+
+`GET/PUT /api/v1/system/domain` requires `domain_admins`; writes also require
+current write privilege. PUT replaces `display_name`, `allow_easter_eggs` and
+`hmac_name_feature`, with the current `revision` in the body. Enabling memorials
+reserves current account names; old reservations survive disabling new recording.
+`GET/PUT /system/denied-names` reads/replaces the configurable `names` list. Intrinsic
+reserved names remain reserved. Existing identities remain editable when their
+unchanged name is subsequently denied.
+
+`GET/PUT /system/anonymous` reads/sets `valid_from` and `expires_at` for the
+credential-less public reader. `/public/persons` and `/public/groups` support
+bounded UUID pagination; `/public/{collection}/{name_or_uuid}` provides the same
+fixed projection. No public response includes legal names, mail, history or
+credentials. Group details bound members at 512 and report `members_truncated`.
+Expired anonymous access requires a credential with `idm_unix_authentication_read`.
+
+`POST /system/breached-passwords` accepts `{"sha256":["64 hexadecimal digits"]}`,
+at most 128 digests per request. The check is mandatory alongside strength and
+length checks. Import an approved breach corpus; the shipped seed is deliberately
+small and is not a comprehensive leaked-password database.
+
+`GET /branding` exposes the configured display name, image presence and seasonal
+preference. `PUT /api/v1/system/domain/image` accepts raw PNG/JPEG/GIF/WebP or static
+SVG bytes; less than 256 KiB and at most 1024x1024. DELETE removes the image. Public
+`GET /branding/image` serves the validated bytes with pinned MIME and inert CSP.
+Set `DGP_CSS_OVERRIDE` to a mounted local CSS file (at most 64 KiB) to override the
+portal stylesheet. The default remains a simple white design.
+
+Offline server commands: `dgp database verify`, `dgp domain upgrade-check`,
+`dgp database reindex`, `dgp database vacuum`, and
+`dgp domain rename --invalidate-passkeys`. Run reindex/vacuum/rename during the
+planned maintenance window with the application stopped. Rename uses the newly
+configured `DGP_ORIGIN`, revokes passkeys and sessions, and requires re-enrollment.
+
+## POSIX and SSH
+
+`PUT /api/v1/entries/{uuid}/posix` requires elevated `idm_unix_admins` and accepts
+`revision` (zero to create), optional `gidnumber`, and an absolute `shell`. An
+omitted number derives from the UUID's final 24 bits. A unique database constraint
+covers both accounts and groups, including deleted entries, to avoid transferring
+filesystem ownership through accidental number reuse. GET exposes the assigned
+number, shell and revision through the public-reader policy.
+
+`GET /api/v1/unix/accounts/{name-or-uuid-or-number}` returns only host identity,
+absolute account validity, stable UUID home path, POSIX memberships and SSH keys.
+`/unix/groups/{name-or-uuid-or-number}` includes ordinary and generated private
+groups. Collections support `after`/`limit` pagination. These views never contain
+mail, legal names or password material. Groups with more than 4096 resolved POSIX
+members return an explicit error rather than silently dropping members.
+
+`GET /entries/{uuid}/ssh` lists labeled keys for an authenticated reader. PUT and
+DELETE `/entries/{uuid}/ssh/{label}` require elevated self-management, the relevant
+account administrator, or a service's live entry manager. PUT takes
+`{"public_key":"ssh-ed25519 ..."}`. The parser rejects private keys, options,
+malformed binary keys and multiline input. Stored keys omit uploaded comments and
+have a SHA-256 fingerprint. `/unix/ssh/{name-or-uuid}` exposes keys only while the
+account is currently valid. Key removal affects the next online fetch; cached
+hosts honor their configured refresh and offline deadlines.
+
+PUT/DELETE `/entries/{uuid}/unix-password` sets/removes a separate machine
+credential under the same ownership rules. POSIX must be enabled first. Passwords
+have a minimum of 15 characters, a maximum of 128, the mandatory breach and strength
+checks, and any stricter inherited floor. `POST /unix/authenticate` accepts name
+and password and returns a public host identity on success. It never sets a session
+cookie or returns a token. Host login authorization is a separate allowed-group
+check. Machine soft locks are separate from interactive credentials; the existing
+administrative soft-lock reset clears both.
+
+The credential editor also supports `PUT /credential-updates/current/ssh` with a
+label and nullable `public_key`, and `PUT /credential-updates/current/unix-password`
+with nullable `password`. Null stages removal. Both require the edit-token header
+and remain inactive until the normal atomic commit. Cancellation changes nothing.
+The status response includes safe existing credential/key metadata and pending
+host-credential summaries. A stricter password policy introduced before commit
+rejects a staged machine password that no longer meets its floor. Service API
+tokens cannot start an interactive credential-edit session.
