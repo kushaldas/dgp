@@ -28,6 +28,8 @@ pub struct AppState {
     pub origin: String,
     /// Optional local stylesheet, read only from operator-controlled configuration.
     pub override_css: String,
+    /// Trusted local entry assertions, read at startup and explicit reload.
+    pub migration_path: std::path::PathBuf,
     /// Relying-party configuration shared by registration and authentication.
     pub webauthn: webauthn_rs::Webauthn,
 }
@@ -156,6 +158,7 @@ pub fn configure(routes: &mut web::ServiceConfig) {
                 .configure(crate::radius::configure)
                 .configure(crate::certificates::configure)
                 .configure(crate::sync::configure)
+                .configure(crate::declarative::configure)
                 .configure(crate::mail::configure)
                 .configure(crate::oidc::configure)
                 .configure(crate::system::configure)

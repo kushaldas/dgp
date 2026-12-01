@@ -37,3 +37,5 @@ pub mod radius;
 pub mod certificates;
 
 pub mod sync;
+
+pub mod declarative;

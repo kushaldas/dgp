@@ -164,7 +164,7 @@ struct Page {
 }
 
 /// Keep group names and mail syntax aligned with account validation.
-fn validate_details(
+pub(crate) fn validate_details(
     name: String,
     description: &str,
     mail: Vec<String>,

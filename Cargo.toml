@@ -7,6 +7,8 @@ description = "An identity directory built on Tunnelbana and PostgreSQL"
 
 [dependencies]
 anyhow = "1"
+deser-hjson = "2.2.6"
+toml = "1"
 async-trait = "0.1"
 ldap3_proto = "0.9.0"
 futures-util = { version = "0.3", features = ["sink"] }

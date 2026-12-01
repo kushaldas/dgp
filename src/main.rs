@@ -68,7 +68,24 @@ async fn run() -> anyhow::Result<()> {
         origin,
         override_css,
         webauthn,
+        migration_path: dgp::declarative::configured_path(&path)?,
     });
+    // Assertions must finish before either protocol accepts traffic. Each file's
+    // digest commits with its changes, so restart never repeats unchanged work.
+    dgp::declarative::apply(&state, None).await?;
+    let mut reload_signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
+    let reload_state = state.clone();
+    let reload = async move {
+        while reload_signal.recv().await.is_some() {
+            match dgp::declarative::apply(&reload_state, None).await {
+                Ok(applied) => tracing::info!(applied, "Entry assertions reloaded"),
+                Err(_) => {
+                    tracing::error!("Entry assertion reload failed; failing file rolled back")
+                }
+            }
+        }
+        anyhow::bail!("reload signal stream ended")
+    };
     let ldap = match std::env::var("DGP_LDAP_BIND") {
         Ok(address) if !address.is_empty() => Some(
             dgp::ldap::Gateway::prepare(
@@ -94,8 +111,8 @@ async fn run() -> anyhow::Result<()> {
         .run(path);
     match ldap {
         Some(ldap) => {
-            tokio::select! { result = http => result, result = ldap.run(ldap_state) => result }
+            tokio::select! { result = http => result, result = ldap.run(ldap_state) => result, result = reload => result }
         }
-        None => http.await,
+        None => tokio::select! { result = http => result, result = reload => result },
     }
 }

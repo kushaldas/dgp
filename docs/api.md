@@ -659,3 +659,57 @@ Restart/reload the source according to its plugin instructions. A provider may
 send unchanged entries in a refresh; their immutable DGP identities are retained.
 The worker and RADIUS containers run as UID/GID 10001, which must be able to read
 the mounted private credential files.
+
+
+## Declarative local entries
+
+`POST /api/v1/system/entries/reload` requires current elevated `system_admins`
+authority and returns `{"applied": N}`. The CLI equivalent is
+`dgpctl system entries reload`. The request cannot select a path or supply entry
+assertions. Set `migration_path` in `server.toml`, or `DGP_MIGRATION_PATH`, to an
+operator-controlled directory; the default is `/data/migrations.d`. Relative
+paths resolve against the configuration file's directory. Compose mounts
+`DGP_ENTRY_MIGRATIONS` (default `./deploy/migrations.d`) read-only into the server.
+Startup reconciles files before opening HTTPS/LDAPS. SIGHUP performs the same
+reload and also retains Tunnelbana's TLS certificate reload behavior.
+
+Only `<digits>-<name>.json` and `.hjson` regular files are processed, in lexical
+order. Bounds are 1,000 files, 2 MiB per file, 32 MiB total, and 1,000 assertions
+per file. Symlinks and duplicate file UUIDs are rejected. The complete file set is
+parsed before writes. Each changed file is one transaction; its content digest
+is recorded only after success. An unchanged digest preserves subsequent manual
+edits. Failure rolls back the failing file; earlier committed files remain.
+
+```json
+{
+  "id": "632b88e4-7a8a-45fa-bd2c-cdd6ee315d29",
+  "assertions": [
+    {"state": "present", "id": "d8e6faf6-3fda-42bd-a2da-6f6b493d94bb",
+     "class": ["person", "account"], "name": "alice", "displayname": "Alice"},
+    {"state": "present", "id": "08014fb1-8423-4f15-9d4c-82dbf291712a",
+     "class": ["group"], "name": "team", "member": ["alice"]}
+  ]
+}
+```
+
+Supported classes are person/account, group, service_account/account and oauth2.
+New entries require a class; existing classes and UUIDs are immutable. Person
+fields are name, displayname (or display_name), legal_name, mail, valid_from and
+expires_at. Group fields are name, description, mail, member, entry_managed_by
+and policy. Service fields are name, displayname, mail, valid_from, expires_at
+and required entry_managed_by. OAuth assertions accept name and config, using the
+same public configuration schema as OAuth administration. Scope and claim map
+keys, group members and entry managers accept live UUIDs or canonical names.
+Person/group creation precedes service/OAuth creation and membership resolution.
+Service owners must already exist when their assertion is processed. OAuth
+names and public/confidential type remain immutable; keys and secrets are generated
+internally. Built-in group names, deletion and automatic membership remain protected.
+
+Listed values replace existing values; omitted fields survive. Null clears
+optional fields and memberships, but cannot remove required identity fields.
+`state: absent` accepts only an id and removes the entry through its existing
+soft-deletion behavior. Deleted entries are not implicitly revived. Passwords,
+hashes, tokens, private keys, client secrets and unknown fields are rejected,
+including unknown OAuth config keys with null values. Imported entries retain
+source ownership: only yielded fields can be changed locally. Credential and
+POSIX enrollment continue through their dedicated administration APIs.

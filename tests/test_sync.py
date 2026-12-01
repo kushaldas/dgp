@@ -220,3 +220,16 @@ def test_sync_concurrent_checkpoint_and_cli(api,sync,base_url,token,tmp_path):
     assert command('get-credential-portal',source['name'])=='https://legacy.example.test/credentials'
     command('finalise',source['name'],'--confirm',source['name'])
     assert command('get',source['name'])['status']=='finalised'
+
+
+def test_sync_final_batch_graph_allows_edge_reversal(api, sync):
+    _, client, _ = sync
+    a, b = str(uuid4()), str(uuid4())
+    first, second = group([b], a), group([], b)
+    assert send(client, [first, second]).status == 200
+    first['data']['members'] = []
+    second['data']['members'] = [{'value': a}]
+    result = send(client, [second, first])
+    assert result.status == 200, result.text()
+    assert api.get('/api/v1/groups/' + a + '/members').json()['items'] == []
+    assert api.get('/api/v1/groups/' + b + '/members').json()['items'][0]['uuid'] == a

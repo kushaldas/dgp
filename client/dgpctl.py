@@ -184,6 +184,7 @@ def parser():
     graph = sub.add_parser('graph'); graph.add_argument('format', choices=['mermaid', 'graphviz'])
     schema = sub.add_parser('system').add_subparsers(dest='action', required=True)
     schema.add_parser('download-schema')
+    schema.add_parser('entries').add_subparsers(dest='operation', required=True).add_parser('reload')
     sync = schema.add_parser('sync').add_subparsers(dest='operation', required=True)
     sync.add_parser('list')
     for operation in ['create', 'get', 'generate-token', 'destroy-token', 'set-yield-attributes', 'get-yield-attributes', 'set-credential-portal', 'get-credential-portal', 'force-refresh', 'finalise', 'terminate']:
@@ -368,6 +369,7 @@ def main(argv=None):
         emit(result, args.output); return
     if args.command == 'system':
         if args.action == 'download-schema': result = client.request('GET','/openapi.json')
+        elif args.action == 'entries': result = client.request('POST', '/api/v1/system/entries/reload')
         elif args.action == 'sync': result = sync_command(client, args)
         elif args.action == 'oauth2': result = oauth_command(client, args)
         elif args.action == 'radius':

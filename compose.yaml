@@ -16,6 +16,7 @@ x-application: &application
     DGP_STATE_KEY_FILE: /run/dgp/state-key
   volumes:
     - secrets:/run/dgp:ro
+    - ${DGP_ENTRY_MIGRATIONS:-./deploy/migrations.d}:/data/migrations.d:ro
   read_only: true
   tmpfs:
     - /tmp
@@ -98,6 +99,7 @@ services:
       NODE_EXTRA_CA_CERTS: /run/dgp/ca.crt
     volumes:
       - secrets:/run/dgp:ro
+      - ${DGP_ENTRY_MIGRATIONS:-./deploy/migrations.d}:/data/migrations.d
     depends_on:
       app:
         condition: service_healthy

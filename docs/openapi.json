@@ -7213,6 +7213,35 @@
           }
         ]
       }
+    },
+    "/api/v1/system/entries/reload": {
+      "post": {
+        "summary": "Re-read configured local assertion files with elevated platform authority",
+        "operationId": "post__api_v1_system_entries_reload",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ]
+      }
     }
   },
   "components": {

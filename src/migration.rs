@@ -22,6 +22,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261201_000011_radius::Migration),
             Box::new(m20261201_000012_certificates::Migration),
             Box::new(m20261201_000013_sync::Migration),
+            Box::new(m20261201_000014_declarative::Migration),
         ]
     }
 }
@@ -382,6 +383,33 @@ mod m20261201_000013_sync {
         async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
             Err(DbErr::Custom(
                 "source authority migrations are irreversible".into(),
+            ))
+        }
+    }
+}
+
+/// Applied local entry assertions are distinct from structural SQL migrations.
+mod m20261201_000014_declarative {
+    use super::*;
+    /// Store the digest only after the asserted file transaction succeeds.
+    pub struct Migration;
+    impl MigrationName for Migration {
+        fn name(&self) -> &str {
+            "m20261201_000014_declarative"
+        }
+    }
+    #[async_trait::async_trait]
+    impl MigrationTrait for Migration {
+        async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+            manager
+                .get_connection()
+                .execute_unprepared(include_str!("../migrations/0014_declarative.sql"))
+                .await?;
+            Ok(())
+        }
+        async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+            Err(DbErr::Custom(
+                "entry assertion migrations are irreversible".into(),
             ))
         }
     }

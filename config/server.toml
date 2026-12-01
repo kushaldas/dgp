@@ -6,6 +6,7 @@ cookie_name = "__Host-dgp-flow"
 cookie_secure = true
 cookie_same_site = "Strict"
 index_html = "../web/index.html"
+migration_path = "/data/migrations.d"
 
 [tls]
 cert_path = "/run/dgp/server.crt"

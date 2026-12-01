@@ -917,3 +917,174 @@ async fn unbind_service(
     tx.commit().await?;
     Ok(HttpResponse::NoContent().finish())
 }
+
+/// Reconcile public registration attributes from a trusted local assertion file.
+/// Credentials and signing material are always generated internally, never asserted.
+pub(crate) async fn assert_entry(
+    tx: &sea_orm::DatabaseTransaction,
+    state: &AppState,
+    id: Uuid,
+    attributes: &BTreeMap<String, Value>,
+) -> Result<(), ApiError> {
+    if attributes
+        .keys()
+        .any(|key| !["name", "config"].contains(&key.as_str()))
+    {
+        return Err(ApiError::Invalid("unsupported OAuth assertion attribute"));
+    }
+    let existing = sql::one(
+        tx,
+        "SELECT name,config,deleted_at FROM oauth_client WHERE id=$1",
+        vec![id.into()],
+    )
+    .await?;
+    if existing.as_ref().is_some_and(|r| {
+        r.try_get::<Option<DateTime<Utc>>>("", "deleted_at")
+            .is_ok_and(|v| v.is_some())
+    }) {
+        return Err(ApiError::Conflict);
+    }
+    let old_name = existing
+        .as_ref()
+        .map(|r| r.try_get::<String>("", "name"))
+        .transpose()?;
+    let name = attributes
+        .get("name")
+        .map(|v| {
+            v.as_str()
+                .ok_or(ApiError::Invalid("OAuth client name must be text"))
+        })
+        .transpose()?
+        .or(old_name.as_deref())
+        .ok_or(ApiError::Invalid("OAuth client name required"))?;
+    if name.is_empty()
+        || name.len() > 64
+        || !name.as_bytes()[0].is_ascii_lowercase()
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_.-".contains(&c))
+        || old_name.as_ref().is_some_and(|old| old != name)
+    {
+        return Err(ApiError::Invalid("invalid or changed OAuth client name"));
+    }
+    let old_config = existing
+        .as_ref()
+        .map(|r| r.try_get::<Value>("", "config"))
+        .transpose()?;
+    let mut value = old_config.clone().unwrap_or_else(|| json!({}));
+    if let Some(config) = attributes.get("config") {
+        for (key, attribute) in config
+            .as_object()
+            .ok_or(ApiError::Invalid("OAuth config must be an object"))?
+        {
+            if ![
+                "display_name",
+                "landing_url",
+                "public",
+                "redirect_uris",
+                "scope_map",
+                "supplemental_scope_map",
+                "claim_map",
+                "consent_required",
+                "pkce_required",
+                "localhost_redirects",
+                "short_username",
+                "legacy_crypto",
+                "refresh_expiry",
+            ]
+            .contains(&key.as_str())
+            {
+                return Err(ApiError::Invalid(
+                    "unsupported OAuth configuration attribute",
+                ));
+            }
+            if attribute.is_null() && key != "landing_url" {
+                value
+                    .as_object_mut()
+                    .ok_or(ApiError::Unavailable)?
+                    .remove(key);
+            } else {
+                value[key] = attribute.clone();
+            }
+        }
+    }
+    // Resolve group names in both scope maps and custom claim maps, then use the
+    // same validation as the administrative API before generating any key material.
+    for key in ["scope_map", "supplemental_scope_map"] {
+        if let Some(mapping) = value.get_mut(key) {
+            resolve_asserted_groups(tx, mapping).await?;
+        }
+    }
+    if let Some(mapping) = value.get_mut("claim_map") {
+        for claim in mapping
+            .as_object_mut()
+            .ok_or(ApiError::Invalid("invalid claim map"))?
+            .values_mut()
+        {
+            if let Some(groups) = claim.get_mut("groups") {
+                resolve_asserted_groups(tx, groups).await?;
+            }
+        }
+    }
+    let config: Config = serde_json::from_value(value)
+        .map_err(|_| ApiError::Invalid("invalid or credential-bearing OAuth configuration"))?;
+    if old_config
+        .as_ref()
+        .is_some_and(|old| old["public"] != config.public)
+    {
+        return Err(ApiError::Invalid("client type is immutable"));
+    }
+    validate(tx, &config).await?;
+    if existing.is_some() {
+        sql::exec(
+            tx,
+            "UPDATE oauth_client SET config=$2,revision=revision+1 WHERE id=$1",
+            vec![id.into(), json!(config).into()],
+        )
+        .await?;
+    } else {
+        let secret = if config.public {
+            None
+        } else {
+            Some(
+                state
+                    .secrets
+                    .seal(&format!("oauth-secret:{id}"), &security::token()?)?,
+            )
+        };
+        sql::exec(
+            tx,
+            "INSERT INTO oauth_client(id,name,config,secret) VALUES($1,$2,$3,$4)",
+            vec![id.into(), name.into(), json!(config).into(), secret.into()],
+        )
+        .await?;
+    }
+    let app = application(tx, state, name).await?;
+    if old_config.is_none()
+        || old_config
+            .as_ref()
+            .is_some_and(|old| old["legacy_crypto"] != config.legacy_crypto)
+    {
+        new_key(tx, state, &app, Utc::now()).await?;
+    }
+    sql::exec(tx,"INSERT INTO directory_audit(id,entry_id,actor,action,revision) VALUES($1,$2,'declarative','oauth.assert',$3)",vec![Uuid::new_v4().into(),id.into(),app.revision.into()]).await?;
+    Ok(())
+}
+/// Normalize map keys without allowing duplicate aliases for the same group.
+async fn resolve_asserted_groups(
+    tx: &sea_orm::DatabaseTransaction,
+    value: &mut Value,
+) -> Result<(), ApiError> {
+    let mut mapping = serde_json::Map::new();
+    for (reference, attributes) in value
+        .as_object()
+        .ok_or(ApiError::Invalid("group map must be an object"))?
+    {
+        let id = crate::declarative::resolve(tx, reference).await?;
+        if mapping.insert(id.to_string(), attributes.clone()).is_some() {
+            return Err(ApiError::Invalid("duplicate group reference"));
+        }
+    }
+    *value = Value::Object(mapping);
+    Ok(())
+}

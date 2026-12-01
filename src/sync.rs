@@ -519,6 +519,16 @@ async fn bulk(
             _ => return Err(ApiError::Invalid("only PUT and DELETE are supported")),
         }
     }
+    // Evaluate the final batch graph, including edge reversals between existing
+    // groups, without treating edges scheduled for replacement as a cycle.
+    for (id, _) in &memberships {
+        sql::exec(
+            &tx,
+            "DELETE FROM group_member WHERE group_id=$1",
+            vec![(*id).into()],
+        )
+        .await?;
+    }
     for (id, members) in memberships {
         let mut ids = Vec::new();
         for reference in members {
