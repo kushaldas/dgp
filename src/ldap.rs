@@ -15,6 +15,7 @@ use std::{sync::Arc, time::Duration};
 use tokio::{net::TcpListener, sync::Semaphore};
 use tokio_rustls::{TlsAcceptor, rustls};
 use tokio_util::codec::Framed;
+use tracing::Instrument;
 use tunnelbana_runtime::{
     actix_web::{HttpResponse, web},
     core::config::TlsConfig,
@@ -134,7 +135,7 @@ impl Gateway {
     pub async fn run(self, state: web::Data<AppState>) -> anyhow::Result<()> {
         let capacity = Arc::new(Semaphore::new(64));
         loop {
-            let (socket, _) = self.listener.accept().await?;
+            let (socket, peer) = self.listener.accept().await?;
             let Ok(permit) = capacity.clone().try_acquire_owned() else {
                 drop(socket);
                 continue;
@@ -162,7 +163,19 @@ impl Gateway {
                             continue;
                         }
                         let msgid = message.msgid;
-                        let responses = handle(&state, &base, &mut identity, message).await;
+                        let operation = match &message.op {
+                            LdapOp::BindRequest(_) => "bind",
+                            LdapOp::SearchRequest(_) => "search",
+                            LdapOp::CompareRequest(_) => "compare",
+                            _ => "other",
+                        };
+                        let responses = handle(&state, &base, &mut identity, message, peer)
+                            .instrument(tracing::info_span!(
+                                "ldaps.operation",
+                                otel.kind = "server",
+                                operation
+                            ))
+                            .await;
                         for op in responses {
                             if !matches!(
                                 tokio::time::timeout(
@@ -226,9 +239,11 @@ async fn handle(
     base: &str,
     identity: &mut identity::Identity,
     message: LdapMsg,
+    peer: std::net::SocketAddr,
 ) -> Vec<LdapOp> {
     let control_error = message.ctrl.iter().any(critical);
     if let LdapOp::BindRequest(bind) = message.op {
+        let subject = identity::audit_subject(state, base, &bind.dn).await;
         *identity = identity::Identity::Anonymous;
         let code = if control_error {
             LdapResultCode::UnavailableCriticalExtension
@@ -245,6 +260,9 @@ async fn handle(
                 Err(error) => error_code(error),
             }
         };
+        if code != LdapResultCode::Success {
+            crate::observability::denied("LDAPS", Some(peer), subject.as_ref());
+        }
         return vec![LdapOp::BindResponse(LdapBindResponse {
             res: result(code),
             saslcreds: None,

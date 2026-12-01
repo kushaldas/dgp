@@ -26,7 +26,7 @@ solely because its foundation exists.
 | 17 Backup/restore | Deferred by request |
 | 18 Recycle bin | Deferred by request; retain the existing person recycle/inspect/revive behavior needed by account deletion, with no further expansion or automatic purge for now |
 | 19 Maintenance | Explicit schema migration, startup origin/schema checks, database verification, upgrade check, reindex, vacuum and explicit domain rename implemented |
-| 20 Monitoring | Public DB readiness and runtime logging; OTel and a dedicated JSON auth-denial stream pending |
+| 20 Monitoring | Public DB readiness, configurable diagnostics, separate JSON HTTPS/LDAPS denial audit, metadata-only request/database spans, W3C correlation and OTLP gRPC/verified HTTPS export with collector-outage tests implemented |
 | 21 Email | Encrypted transactional queue, dedicated sender leases, metadata administration, retry/retention, verified SMTP/STARTTLS worker, reset delivery, public recovery and verified signup implemented and tested against a real container SMTP sink |
 | 22 Branding | Simple white portal, domain display name, validated static image, local CSS overrides and seasonal preference implemented; per-application images implemented |
 | 23 CLI/API | Python 3.15 client/CLI, instance/session stores, structured account/group/service operations, raw mode, graph output, OpenAPI and local Swagger UI implemented; OIDC administration commands implemented; broader integration commands and OAuth tester pending |
@@ -35,7 +35,7 @@ solely because its foundation exists.
 
 ## Next implementation slices
 
-1. Monitoring, attestation/import credential paths, device enrollment,
+1. Credential editing/device enrollment, identity verification, attestation/import paths,
    remaining Unix host options, experimental portal administration and CLI tools.
 
 Features 14, 17, 18, 24 and 25 will be handled separately at the user's request.

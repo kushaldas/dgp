@@ -90,6 +90,7 @@ async fn start(
     .await?
     .ok_or(ApiError::Unauthorized)?;
     let person: Uuid = row.try_get("", "id")?;
+    crate::observability::mark(&request, &tx, &state.origin, person).await;
     credentials::live_person(&tx, person).await?;
     let mut credential = input.credential;
     let reauth = if input.reauth {
@@ -179,6 +180,7 @@ async fn challenge(
     let hash = security::token_hash(token.value());
     let row = sql::one(tx, "SELECT a.person_id,a.credential_id,a.reauth_session,a.state,c.kind,c.material,c.last_totp_step FROM auth_challenge a JOIN credential c ON c.id=a.credential_id WHERE a.token_hash=$1 AND a.stage=$2 AND a.expires_at>now() AND c.revoked_at IS NULL AND (c.locked_until IS NULL OR c.locked_until<=now()) FOR UPDATE OF a,c", vec![hash.clone().into(),step.into()]).await?.ok_or(ApiError::Unauthorized)?;
     let person = row.try_get("", "person_id")?;
+    crate::observability::mark(request, tx, &state.origin, person).await;
     credentials::live_person(tx, person).await?;
     let kind: String = row.try_get("", "kind")?;
     let policy = groups::effective_policy(tx, person).await?;

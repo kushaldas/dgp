@@ -4,6 +4,7 @@ use crate::error::ApiError;
 use sea_orm::{ConnectionTrait, DbBackend, ExecResult, QueryResult, Statement, Value};
 
 /// Execute a fixed SQL statement with separately bound values.
+#[tracing::instrument(name = "database.exec", skip_all)]
 pub async fn exec<C: ConnectionTrait>(
     db: &C,
     sql: &str,
@@ -19,6 +20,7 @@ pub async fn exec<C: ConnectionTrait>(
 }
 
 /// Fetch one parameterized result, preserving absence separately from failure.
+#[tracing::instrument(name = "database.one", skip_all)]
 pub async fn one<C: ConnectionTrait>(
     db: &C,
     sql: &str,
@@ -34,6 +36,7 @@ pub async fn one<C: ConnectionTrait>(
 }
 
 /// Fetch a bounded set from a query whose caller explicitly supplies its limit.
+#[tracing::instrument(name = "database.all", skip_all)]
 pub async fn all<C: ConnectionTrait>(
     db: &C,
     sql: &str,

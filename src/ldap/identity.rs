@@ -249,3 +249,18 @@ pub(super) async fn whoami(state: &AppState, identity: &Identity) -> Result<Stri
         host.host_str().ok_or(ApiError::Unavailable)?
     ))
 }
+
+/// Resolve a named bind's audit identity without treating that identity as proof.
+pub(super) async fn audit_subject(
+    state: &AppState,
+    base: &str,
+    dn: &str,
+) -> Option<crate::observability::Subject> {
+    if dn.is_empty() || dn.len() > 1024 || dn.eq_ignore_ascii_case("dn=token") {
+        return None;
+    }
+    let (name, _) = split_dn(dn, base).ok()?;
+    let name = account_name(name, &state.origin).ok()?;
+    let row=sql::one(&state.db,"SELECT id FROM directory_entry WHERE kind IN ('person','service') AND (name=$1 OR id::text=$1)",vec![name.into()]).await.ok()??;
+    crate::observability::subject(&state.db, &state.origin, row.try_get("", "id").ok()?).await
+}

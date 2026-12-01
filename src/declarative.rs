@@ -216,9 +216,10 @@ pub async fn apply(state: &AppState, actor: Option<&Operator>) -> Result<usize, 
                 remove(&tx, assertion.id).await?;
             }
         }
-        sql::exec(&tx,"INSERT INTO entry_migration(id,digest,filename) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET digest=EXCLUDED.digest,filename=EXCLUDED.filename,applied_at=now()",vec![file.document.id.into(),file.digest.into(),file.name.into()]).await?;
+        sql::exec(&tx,"INSERT INTO entry_migration(id,digest,filename) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET digest=EXCLUDED.digest,filename=EXCLUDED.filename,applied_at=now()",vec![file.document.id.into(),file.digest.into(),file.name.clone().into()]).await?;
         crate::system::audit(&tx, "declarative", "entries.reconciled").await?;
         tx.commit().await?;
+        tracing::info!(migration=%file.document.id, file=%file.name, "Entry assertions applied");
         count += 1;
     }
     Ok(count)

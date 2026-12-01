@@ -76,7 +76,9 @@ sh scripts/test.sh
 This uses an isolated `dgp-test` Compose project on port 18443. It runs formatting,
 Clippy with warnings denied, Rust tests, and rustdoc checks; builds the application
 and Python 3.15/uv/Chromium test images; tests against PostgreSQL 18; restarts the
-application and checks persistence; then tests database outage and recovery.
+application and checks persistence and declarative SIGHUP reloads; tests real
+OTLP export over HTTPS and separate denial logs; then checks collector and
+database outages and recovery.
 Its exit trap removes test containers and
 test data/secrets, retaining compilation caches. Do not run two copies at once.
 Override `DGP_TEST_PORT` if needed. No test disables HTTPS verification.

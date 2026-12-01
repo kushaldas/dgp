@@ -14,6 +14,10 @@ x-application: &application
     DGP_DB_CA_FILE: /run/dgp/ca.crt
     DGP_BOOTSTRAP_TOKEN_FILE: /run/dgp/bootstrap-token
     DGP_STATE_KEY_FILE: /run/dgp/state-key
+    DGP_OTEL_EXPORTER_OTLP_ENDPOINT: ${DGP_OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    DGP_OTEL_EXPORTER_OTLP_HEADERS: ${DGP_OTEL_EXPORTER_OTLP_HEADERS:-}
+    DGP_OTEL_SERVICE_NAME: ${DGP_OTEL_SERVICE_NAME:-dgp}
+    DGP_OTEL_EXPORTER_OTLP_CERTIFICATE: ${DGP_OTEL_EXPORTER_OTLP_CERTIFICATE:-}
   volumes:
     - secrets:/run/dgp:ro
     - ${DGP_ENTRY_MIGRATIONS:-./deploy/migrations.d}:/data/migrations.d:ro
@@ -76,6 +80,19 @@ services:
       interval: 2s
       timeout: 5s
       retries: 30
+
+  telemetry:
+    profiles: [test]
+    image: otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
+    user: "10001:10001"
+    command: [--config=/etc/otelcol-contrib/config.yaml]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ./tests/otel-collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+      - secrets:/run/dgp:ro
+      - ${DGP_ENTRY_MIGRATIONS:-./deploy/migrations.d}:/data/test
 
   checks:
     profiles: [test]

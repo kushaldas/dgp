@@ -15,6 +15,7 @@ async fn run() -> anyhow::Result<()> {
     let path = std::env::var("DGP_CONFIG").unwrap_or_else(|_| "/app/config/server.toml".into());
     let config = ProxyConfig::load(&path)?;
     config::validate_transport(&config)?;
+    let telemetry = dgp::observability::initialize(&path)?;
     let token_path = std::env::var("DGP_BOOTSTRAP_TOKEN_FILE")?;
     let token = BootstrapToken::parse(&std::fs::read_to_string(token_path)?)?;
     let mut options = ConnectOptions::new(config::database_url()?);
@@ -107,12 +108,13 @@ async fn run() -> anyhow::Result<()> {
             api::configure(routes);
         })
         .bind(std::env::var("DGP_BIND").unwrap_or_else(|_| "0.0.0.0:8443".into()))
-        .initialize_tracing()
         .run(path);
-    match ldap {
+    let result = match ldap {
         Some(ldap) => {
             tokio::select! { result = http => result, result = ldap.run(ldap_state) => result, result = reload => result }
         }
         None => tokio::select! { result = http => result, result = reload => result },
-    }
+    };
+    telemetry.shutdown().await;
+    result
 }

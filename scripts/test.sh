@@ -5,6 +5,10 @@ set -eu
 cd "$(dirname "$0")/.."
 export COMPOSE_PROJECT_NAME=dgp-test
 export DGP_ORIGIN=https://app:8443
+export DGP_OTEL_EXPORTER_OTLP_ENDPOINT=https://telemetry:4317
+export DGP_OTEL_EXPORTER_OTLP_CERTIFICATE=/run/dgp/ca.crt
+export DGP_OTEL_EXPORTER_OTLP_HEADERS=x-dgp-telemetry-test=encoded%20header
+export DGP_OTEL_SERVICE_NAME=dgp-container-tests
 export DGP_PORT=${DGP_TEST_PORT:-18443}
 export DGP_LDAP_PORT=${DGP_TEST_LDAP_PORT:-13636}
 # This host directory only carries fixture files; all assertions run in containers.
@@ -25,7 +29,15 @@ docker compose build init
 docker compose --profile test run --rm --no-deps checks
 docker compose build app tests
 docker compose up -d --wait app
+# Precreate only the collector's output file with its container UID.
+docker compose --profile test run --rm --no-deps --entrypoint sh tests -c 'touch /data/migrations.d/otel-traces.jsonl && chown 10001:10001 /data/migrations.d/otel-traces.jsonl'
+docker compose --profile test up -d telemetry
 docker compose --profile test run --rm tests
+# Docker preserves the application's distinct stdout/stderr streams here.
+docker logs "$(docker compose ps -q app)" > "$DGP_ENTRY_MIGRATIONS/auth-audit.jsonl" 2> "$DGP_ENTRY_MIGRATIONS/server.log"
+docker compose --profile test run --rm -e DGP_TEST_MONITORING_LOGS=1 tests
+docker compose stop telemetry
+docker compose --profile test run --rm -e DGP_TEST_TELEMETRY_OUTAGE=1 tests
 # Exercise the packaged offline diagnostic against the same isolated database.
 docker compose run --rm migrate database verify
 docker compose run --rm migrate domain upgrade-check

@@ -449,6 +449,7 @@ async fn authenticate(
     groups::lock_graph(&tx).await?;
     let row=sql::one(&tx,"SELECT p.* FROM unix_password p JOIN dgp_live_account a ON a.id=p.entry_id WHERE (a.name=$1 OR a.id::text=$1) AND (a.valid_from IS NULL OR a.valid_from<=now()) AND (a.expires_at IS NULL OR a.expires_at>now()) AND (p.locked_until IS NULL OR p.locked_until<=now())",vec![input.name.clone().into()]).await?.ok_or(ApiError::Unauthorized)?;
     let id: Uuid = row.try_get("", "entry_id")?;
+    crate::observability::mark(&request, &tx, &state.origin, id).await;
     let hash = state.secrets.open(
         &format!("unix-password:{id}"),
         &row.try_get::<String>("", "material")?,

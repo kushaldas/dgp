@@ -1,0 +1,27 @@
+# Real gRPC ingestion, with deterministic file output for container assertions.
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+        include_metadata: true
+        tls:
+          cert_file: /run/dgp/server.crt
+          key_file: /run/dgp/server.key
+processors:
+  attributes/test_header:
+    actions:
+      - key: test.exporter_header
+        from_context: metadata.x-dgp-telemetry-test
+        action: upsert
+exporters:
+  file:
+    path: /data/test/otel-traces.jsonl
+    append: true
+    flush_interval: 1s
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [attributes/test_header]
+      exporters: [file]

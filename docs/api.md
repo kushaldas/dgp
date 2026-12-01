@@ -713,3 +713,35 @@ hashes, tokens, private keys, client secrets and unknown fields are rejected,
 including unknown OAuth config keys with null values. Imported entries retain
 source ownership: only yielded fields can be changed locally. Credential and
 POSIX enrollment continue through their dedicated administration APIs.
+
+## Monitoring
+
+`GET /status` returns the JSON boolean `true` with HTTP 200 when PostgreSQL is
+available, or `false` with HTTP 503 otherwise. It is public and does not cache.
+DGP writes operational diagnostics to stderr and authentication-denial JSON to
+stdout. Denial fields are `event: authentication_denied`, UTC `timestamp`,
+`protocol` (`HTTPS` or `LDAPS`), socket `source`, `account_uuid`, and current `spn`.
+Unknown accounts or proofs have null identity fields. HTTP 401 responses and
+403 responses during authentication are audited; unrelated authorization
+failures are not classified as failed authentication. LDAP bind failures are
+audited. Forwarded headers do not override the transport peer.
+
+Set `log_level = "info"` in `server.toml` (overridden by `DGP_LOG_LEVEL`). Existing
+`[logging] level` and `format = "json"` settings remain supported. Audit output is
+independent of this diagnostic filter. Export traces with
+`otel_grpc_endpoint = "http://collector:4317"`. Endpoint precedence is
+`DGP_OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`,
+`OTEL_EXPORTER_OTLP_ENDPOINT`, then the configuration file. Without an endpoint,
+no exporter is enabled. HTTPS uses system certificate trust. A configured
+`DGP_OTEL_EXPORTER_OTLP_CERTIFICATE`, `OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE`, or
+`OTEL_EXPORTER_OTLP_CERTIFICATE` (in that order) selects a PEM CA file instead,
+with a 1 MiB limit. Hostname verification remains mandatory.
+
+`DGP_OTEL_EXPORTER_OTLP_HEADERS` accepts comma-separated `key=value` gRPC metadata
+with percent-encoded values (maximum 8 KiB); without that override the exporter
+uses standard OTLP header variables. `DGP_OTEL_SERVICE_NAME` overrides
+`OTEL_SERVICE_NAME`, defaulting to `dgp`. Request spans include method, route
+template and status; SQL spans contain operation names without statements or
+parameters. Request queries, credentials and bodies are excluded. W3C
+`traceparent`/`tracestate` correlate incoming requests. Collector failures do not
+block directory requests; the bounded queue may drop traces during an outage.

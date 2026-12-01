@@ -39,3 +39,5 @@ pub mod certificates;
 pub mod sync;
 
 pub mod declarative;
+
+pub mod observability;

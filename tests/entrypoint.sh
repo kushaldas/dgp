@@ -5,6 +5,12 @@ set -eu
 mkdir -p /root/.pki/nssdb
 certutil -N --empty-password -d sql:/root/.pki/nssdb
 certutil -A -d sql:/root/.pki/nssdb -n dgp-dev -t 'C,,' -i /run/dgp/ca.crt
+if [ "${DGP_TEST_TELEMETRY_OUTAGE:-0}" = 1 ]; then
+    exec uv run --locked pytest tests/test_telemetry_outage.py
+fi
+if [ "${DGP_TEST_MONITORING_LOGS:-0}" = 1 ]; then
+    exec uv run --locked pytest tests/test_monitoring_logs.py
+fi
 if [ -n "${DGP_TEST_DECL_RELOAD:-}" ]; then
     exec uv run --locked pytest tests/test_declarative_reload.py
 fi
@@ -14,4 +20,4 @@ fi
 if [ "${DGP_TEST_RESTART:-0}" = 1 ]; then
     exec uv run --locked pytest tests/test_restart.py
 fi
-exec uv run --locked pytest --ignore=tests/test_declarative_reload.py --ignore=tests/test_restart.py --ignore=tests/test_outage.py
+exec uv run --locked pytest --ignore=tests/test_telemetry_outage.py --ignore=tests/test_monitoring_logs.py --ignore=tests/test_declarative_reload.py --ignore=tests/test_restart.py --ignore=tests/test_outage.py
