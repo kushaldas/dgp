@@ -41,3 +41,5 @@ pub mod sync;
 pub mod declarative;
 
 pub mod observability;
+
+pub mod identify;

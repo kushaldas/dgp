@@ -60,10 +60,13 @@ async function view(name) {
   show('account');
   $('app-password-value').textContent = ''; $('app-password-result').hidden = true;
   dismissDevice();
+  clearVerification();
   $('radius-value').textContent = ''; $('radius-result').hidden = true;
-  for (const section of ['profile', 'credentials', 'sessions', 'applications']) $(section + '-view').hidden = section !== name;
+  for (const section of ['profile', 'credentials', 'sessions', 'applications', 'identify']) $(section + '-view').hidden = section !== name;
   $('account-title').textContent = name[0].toUpperCase() + name.slice(1);
-  if (name === 'applications') {
+  if (name === 'identify') {
+    $('account-title').textContent='Verify identity';
+  } else if (name === 'applications') {
     const apps = await api('/applications'); $('application-list').replaceChildren();
     for (const app of apps) { const item = row(app.display_name, app.name); const link = document.createElement('a'); link.href = app.url; link.textContent = 'Open application'; item.append(link); $('application-list').append(item); }
   } else if (name === 'profile') {
@@ -248,3 +251,43 @@ $('invite-device').onclick = action(async () => {
   $('device-invitation').hidden = false;
 });
 $('dismiss-device').onclick = dismissDevice;
+
+// Verification codes stay in page memory and are cleared when leaving this view.
+let verificationId=null;
+function clearVerification() {
+  verificationId=null; $('identify-share').textContent=''; $('identify-code').value=''; $('identify-return').value=''; $('identify-result').hidden=true; $('identify-confirm').hidden=true; $('identify-secret').hidden=true;
+}
+function showVerification(result, initiating) {
+  verificationId=result.uuid; $('identify-current').textContent=result.uuid;
+  $('identify-peer').textContent=result.person.spn+' ('+result.person.uuid+')';
+  $('identify-deadline').textContent=result.expires_at ? 'Expires '+new Date(result.expires_at).toLocaleTimeString() : 'Expires five minutes after the invitation was created.';
+  $('identify-share').textContent=result.code; $('identify-secret').hidden=false;
+  $('identify-confirm').hidden=!initiating; $('identify-result').hidden=false;
+  $('identify-state').textContent=initiating ? 'Waiting for the other person to respond.' : 'Their account is shown above. Send back your code and wait for confirmation.';
+}
+$('identify-start').onsubmit=action(async()=>{
+  const name=$('identify-person').value.trim().toLowerCase();
+  const result=await api('/persons?q='+encodeURIComponent(name)+'&limit=100');
+  const person=result.items.find(p=>p.name===name);
+  if(!person)throw new Error('Account not found. Enter the exact account name.');
+  showVerification(await api('/self/identify','POST',{person:person.uuid}),true);
+});
+$('identify-accept').onsubmit=action(async()=>{
+  const id=$('identify-id').value.trim(); if(!/^[a-f0-9-]{36}$/i.test(id))throw new Error('Enter the verification UUID.');
+  const code=$('identify-code').value; $('identify-code').value='';
+  showVerification(await api('/self/identify/'+id+'/accept','POST',{code}),false);
+});
+async function refreshVerification() {
+  if(!verificationId)return;
+  const result=await api('/self/identify/'+verificationId);
+  const other=result.initiator.uuid===session.person ? result.recipient : result.initiator;
+  $('identify-peer').textContent=other.spn+' ('+other.uuid+')';
+  $('identify-state').textContent=result.confirmed ? 'Both identities are confirmed.' : result.accepted ? 'The first code was verified. Waiting for the return code.' : 'Waiting for the other person to respond.';
+  if(result.confirmed){$('identify-share').textContent='';$('identify-secret').hidden=true;$('identify-confirm').hidden=true;}
+}
+$('identify-confirm').onsubmit=action(async()=>{
+  const code=$('identify-return').value;$('identify-return').value='';
+  await api('/self/identify/'+verificationId+'/confirm','POST',{code});await refreshVerification();
+});
+$('identify-refresh').onclick=action(refreshVerification);
+$('identify-cancel').onclick=action(async()=>{if(verificationId)await api('/self/identify/'+verificationId,'DELETE');clearVerification();inform('Verification cancelled.');});

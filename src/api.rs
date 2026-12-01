@@ -158,6 +158,7 @@ fn configure_routes(routes: &mut web::ServiceConfig) {
                 )
                 .configure(crate::groups::configure)
                 .configure(crate::credentials::configure)
+                .configure(crate::identify::configure)
                 .configure(crate::login::configure)
                 .configure(crate::services::configure)
                 .configure(crate::unix::configure)

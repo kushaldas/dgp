@@ -189,6 +189,11 @@ route('/scim/v2/Bulk','post','Atomic source-scoped SCIM batch and checkpoint',ob
 for endpoint in ['/scim/v2/SyncState','/scim/v2/Bulk']:
  paths[endpoint]=paths.pop('/api/v1'+endpoint)
  for operation in paths[endpoint].values(): operation['security']=[{'syncToken':[]}]
+route('/self/identify','post','Start reciprocal identity verification with a selected person',obj({'person':uuid},['person']),status='201')
+route('/self/identify/{id}','get','Inspect live identity verification state')
+route('/self/identify/{id}','delete','Cancel identity verification',status='204')
+for action in ['accept','confirm']:
+ route('/self/identify/{id}/'+action,'post','Verify the reciprocal '+action+' code',obj({'code':{'type':'string','pattern':'^[0-9]{8}$','writeOnly':True}},['code']))
 route('/self/device-invitations','post','Own elevated interactive session issues an add-only enrollment link and local QR, valid at most 15 minutes',status='201')
 route('/system/entries/reload','post','Re-read configured local assertion files with elevated platform authority')
 doc={'openapi':'3.1.0','info':{'title':'DGP Directory API','version':'0.1.0','description':'Versioned directory API. Sessions start read-only; reauthenticate with the original credential before writes. Personal data is projected according to current roles.'},'servers':[{'url':'/'}],'security':[{'bearer':[]},{'sessionCookie':[]}],'paths':paths,'components':{'securitySchemes':{'syncToken':{'type':'http','scheme':'bearer','description':'Dedicated syn_ source token; no directory or browser authority'},'oauthAccessToken':{'type':'http','scheme':'bearer','description':'OIDC access token, distinct from directory API tokens'},'bearer':{'type':'http','scheme':'bearer'},'sessionCookie':{'type':'apiKey','in':'cookie','name':'__Host-dgp-session'},'credentialUpdate':{'type':'apiKey','in':'header','name':'X-DGP-Credential-Update'}},'schemas':schemas}}

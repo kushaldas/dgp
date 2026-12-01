@@ -813,3 +813,40 @@ invitation, and all writes retain source ownership enforcement. Portal controls
 follow the yielded fields; an external credential portal remains available when
 configured. Capabilities remain in URL fragments, memory and the displayed QR;
 they are not sent to an external QR service or browser storage.
+
+## Verifying another person's identity
+
+These routes require ordinary live interactive sessions; they do not require or
+grant elevation. Bootstrap, machine tokens and client certificates are rejected.
+All paths are below `/api/v1/self/identify`:
+
+| Method and path | Request | Result |
+| --- | --- | --- |
+| `POST /` | `person`: other person's UUID | `uuid`, authoritative `person`, one-time `code`, `expires_at` |
+| `POST /{id}/accept` | `code`: initiator's eight digits | Original person's identity and a new return `code` |
+| `POST /{id}/confirm` | `code`: responder's eight digits | `confirmed:true` and responder's identity |
+| `GET /{id}` | None | Both identities, `accepted`, `confirmed`, expiry; no codes |
+| `DELETE /{id}` | None | Cancel; `204` |
+
+Only the selected person may accept, and only the original initiating session may
+confirm. Acceptance binds the exact responding session. Both sessions remain live
+requirements for every later operation. Proofs expire five minutes after issuance,
+permit five wrong-code attempts in total and are limited to ten creations per
+initiating account per hour. Cancellation does not reset issuance limits. A
+missing, expired or attempt-exhausted proof returns `404`; an incorrect code
+returns `401`, and the wrong account/session or repeated step returns `403`.
+
+Users exchange the UUID and first code, then the return code, through their
+existing conversation and compare the displayed SPNs and immutable UUIDs. This
+proves control of those authenticated accounts. It cannot reset credentials,
+sign in, elevate a session or authorize a support action.
+
+Use the portal's **Verify identity** view, or:
+
+```sh
+dgpctl self identify-user start OTHER_ACCOUNT
+dgpctl self identify-user accept VERIFICATION_UUID  # privately prompts for code
+dgpctl self identify-user confirm VERIFICATION_UUID # privately prompts for return code
+dgpctl self identify-user status VERIFICATION_UUID
+dgpctl self identify-user cancel VERIFICATION_UUID
+```

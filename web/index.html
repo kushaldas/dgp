@@ -10,7 +10,7 @@
   <script src="/ui/app.js" defer></script>
 </head>
 <body>
-  <header class="top"><img id="brand-image" alt="" hidden><a class="brand" href="/ui">DGP</a><span>Identity directory</span><nav id="navigation" aria-label="Account" hidden><button data-view="applications">Applications</button><button data-view="profile">Profile</button><button data-view="credentials">Credentials</button><button data-view="sessions">Sessions</button><button id="logout">Sign out</button></nav></header>
+  <header class="top"><img id="brand-image" alt="" hidden><a class="brand" href="/ui">DGP</a><span>Identity directory</span><nav id="navigation" aria-label="Account" hidden><button data-view="applications">Applications</button><button data-view="profile">Profile</button><button data-view="credentials">Credentials</button><button data-view="sessions">Sessions</button><button data-view="identify">Verify identity</button><button id="logout">Sign out</button></nav></header>
   <main>
     <div id="notice" role="status" aria-live="polite"></div>
     <div id="error" role="alert" hidden></div>
@@ -30,6 +30,12 @@
     </section>
     <section id="account" hidden>
       <div class="page-heading"><div><p class="eyebrow">YOUR ACCOUNT</p><h1 id="account-title">Profile</h1></div><div><span id="privilege">Read-only session</span> <button id="elevate">Enable changes</button></div></div>
+      <section id="identify-view" hidden class="narrow">
+        <p>Verify the account of someone you are already talking to. Exchange the codes through that conversation and compare the account names and UUIDs shown here. Codes expire after five minutes and do not grant account access.</p>
+        <form id="identify-start"><h2>Start verification</h2><label for="identify-person">Other person's account name</label><input id="identify-person" required maxlength="64"><button>Start verification</button></form>
+        <form id="identify-accept"><h2>Respond to a verification</h2><label for="identify-id">Verification UUID</label><input id="identify-id" required maxlength="36"><label for="identify-code">Code from the other person</label><input id="identify-code" required inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="off"><button>Check their code</button></form>
+        <section id="identify-result" hidden><h2>Verification</h2><p id="identify-peer"></p><p>Verification UUID: <code id="identify-current"></code></p><p id="identify-deadline"></p><p id="identify-state"></p><div id="identify-secret" hidden><p>Give this code to the other person:</p><pre id="identify-share"></pre></div><form id="identify-confirm" hidden><label for="identify-return">Their return code</label><input id="identify-return" required inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="off"><button>Confirm both identities</button></form><div class="actions"><button id="identify-refresh">Refresh verification</button><button id="identify-cancel">Cancel verification</button></div></section>
+      </section>
       <section id="applications-view" hidden><p>Applications available to your account.</p><div id="application-list"></div></section>
       <section id="profile-view"><form id="profile-form" class="narrow">
         <label for="profile-name">Account name</label><input id="profile-name" required maxlength="64">

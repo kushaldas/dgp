@@ -128,6 +128,10 @@ def parser():
         session.add_parser(action)
     self_commands = sub.add_parser('self').add_subparsers(dest='action', required=True)
     self_commands.add_parser('whoami')
+    identify=self_commands.add_parser('identify-user').add_subparsers(dest='operation',required=True)
+    identify.add_parser('start').add_argument('person')
+    for operation in ['accept','confirm','status','cancel']:
+        identify.add_parser(operation).add_argument('verification')
     self_commands.add_parser('use-reset-token', help='Enter an enrollment token privately and stage credentials')
     self_commands.add_parser('enroll-device', help='Create a private enrollment link valid for at most 15 minutes')
     passwords = self_commands.add_parser('application-password').add_subparsers(dest='operation', required=True)
@@ -369,6 +373,16 @@ def credential_editor(client, person=None):
             except ApiError:pass
 
 
+def identify_command(client,args):
+    """Codes prove the selected accounts only; never cache them with login sessions."""
+    base='/api/v1/self/identify'
+    if args.operation=='start':return client.request('POST',base,{'person':resolve(client,'persons',args.person)['uuid']})
+    endpoint=base+'/'+str(UUID(args.verification))
+    if args.operation=='status':return client.request('GET',endpoint)
+    if args.operation=='cancel':return client.request('DELETE',endpoint)
+    return client.request('POST',endpoint+'/'+args.operation,{'code':getpass.getpass('Verification code: ')})
+
+
 def main(argv=None):
     """Execute a single operation; never print cached credentials in normal output."""
     # Global options are accepted before or after structured subcommands.
@@ -420,6 +434,8 @@ def main(argv=None):
         emit([{'name': key, **{k: v for k, v in value.items() if k != 'token'}} for key, value in cache['sessions'].items()], args.output)
         return
     if args.command == 'self':
+        if args.action == 'identify-user':
+            emit(identify_command(client,args),args.output); return
         if args.action == 'use-reset-token':
             credential_editor(client); return
         if args.action == 'whoami': result = client.request('GET', '/api/v1/auth/session')

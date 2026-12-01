@@ -24,6 +24,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261201_000013_sync::Migration),
             Box::new(m20261201_000014_declarative::Migration),
             Box::new(m20261201_000015_credential_changes::Migration),
+            Box::new(m20261201_000016_identify::Migration),
         ]
     }
 }
@@ -438,6 +439,33 @@ mod m20261201_000015_credential_changes {
         async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
             Err(DbErr::Custom(
                 "credential migrations are irreversible".into(),
+            ))
+        }
+    }
+}
+
+/// Reciprocal identity proof without additional account authority.
+mod m20261201_000016_identify {
+    use super::*;
+    /// Register short-lived verification state and persistent rate-limit evidence.
+    pub struct Migration;
+    impl MigrationName for Migration {
+        fn name(&self) -> &str {
+            "m20261201_000016_identify"
+        }
+    }
+    #[async_trait::async_trait]
+    impl MigrationTrait for Migration {
+        async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+            manager
+                .get_connection()
+                .execute_unprepared(include_str!("../migrations/0016_identify.sql"))
+                .await?;
+            Ok(())
+        }
+        async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+            Err(DbErr::Custom(
+                "identity proof migrations are irreversible".into(),
             ))
         }
     }
