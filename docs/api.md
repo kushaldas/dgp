@@ -495,3 +495,74 @@ dgpctl system ldap set-basedn o=example
 dgpctl system ldap set-allow-password-bind false
 dgpctl system ldap set-queryable-attrs 64
 ```
+
+## RADIUS network access and client certificates
+
+`GET/PUT /api/v1/system/radius` requires `idm_radius_service_admins`; writes also
+require elevation. Replace `{revision,config}` where `config` contains:
+
+```json
+{"allowed_groups":["GROUP_UUID"],"vlan_rules":[{"group":"GROUP_UUID","vlan":317}],"reply_attributes":{"Filter-Id":"staff"}}
+```
+
+Groups must be live. Empty `allowed_groups` denies every network login; membership
+is transitive. VLANs are 1..4094 and the first matching rule wins. Supported custom
+replies are `Filter-Id`, `Reply-Message`, `Session-Timeout`, `Idle-Timeout`, and
+`Class`, with bounded literal values. Reply expressions are never expanded.
+
+`GET/POST/DELETE /api/v1/persons/{id}/radius` reads, generates or deletes the person's
+separate network secret. GET requires an interactive session belonging to the
+subject. Self mutations require elevation. An elevated network administrator may
+reset/delete another person's secret, but POST returns 204 without disclosing it;
+self generation returns 201 with `{secret}`. No service account can hold a secret.
+The white portal's Credentials page and `person radius generate-secret|show-secret|
+delete-secret NAME` CLI commands provide this lifecycle.
+
+A dedicated **read-only service API token** with `idm_radius_servers` can call:
+
+- `GET /api/v1/radius/accounts/{entry}`: current valid person's password and
+  network replies in FreeRADIUS JSON attribute format. Entry is name, UUID or SPN.
+- `GET /api/v1/radius/certificates/{fingerprint}?identity=UUID`: authorize a verified
+  EAP-TLS key against its exact immutable account UUID and current network groups.
+- `GET /api/v1/radius/identities/{id}`: current network replies without a password,
+  for the already verified certificate virtual server.
+
+Bootstrap, interactive sessions, generated HTTP passwords, writable API tokens
+and service tokens without the current role cannot use these integration routes.
+Secrets never authenticate to the directory's other protocols. Directory changes
+apply on the next network authentication; disconnecting an existing NAS session
+is outside this API.
+
+Build the supplied image with `docker build -f radius/Dockerfile -t dgp-radius:dev .`.
+Copy `radius/example.toml` to `radius/data/radius.toml`, mount the referenced token
+(mode 0400/0600), CA and TLS files readable by UID 10001, configure NAS clients and
+run `docker compose -f radius/compose.yaml up -d`. The runtime uses verified HTTPS,
+PAP, PEAP/MSCHAPv2 or EAP-TLS, mandatory NAS Message-Authenticator, and no TLS session
+cache. Configure client devices to trust the RADIUS server CA **and server name**.
+Use an account UUID as the EAP-TLS identity. Optional `client_crl_path` names an
+OpenSSL hashed trust/CRL directory. Restart after replacing mounted configuration
+or trust material. Network policy can also be inspected with `system radius show`
+or replaced with `system radius configure POLICY_JSON_FILE`.
+
+Certificate management is available at `/api/v1/entries/{id}/certificates` for
+persons and services (excluding anonymous). GET returns metadata to the subject or
+certificate administrators. POST requires elevated `idm_client_certificate_admins`
+and `{label,certificate_pem}` containing exactly one currently valid client leaf
+certificate. It returns `{uuid,spki_sha256,label}`. DELETE
+`/api/v1/entries/{id}/certificates/{certificate}` revokes that mapping. A public key
+cannot be assigned to a different account even after revocation; explicit
+re-enrollment to the same account is allowed. At most 64 mappings may be active.
+
+Configure trusted client CAs using Tunnelbana's `[tls.client_auth]` block with
+`ca_paths`, optional `crl_paths` and `required = false` for optional verified mTLS.
+The development configuration trusts its local CA. Enrollment does not make an
+untrusted certificate valid. Matching uses the SPKI digest so same-key renewal
+works without another enrollment. Subjects, SANs and forwarded headers cannot
+select an account. Certificate HTTP identities have no session cookie, remain
+read-only and cannot satisfy a policy requiring passkeys. Interactive sign-in and
+same-credential reauthentication are required for writes. Revocation and expiry
+are checked per request; CA/CRL reload applies to new handshakes.
+
+The preview CLI supports `person certificate status NAME`,
+`person certificate create NAME CERTIFICATE_FILE LABEL`, and
+`person certificate delete NAME MAPPING_UUID`, also under `service-account`.

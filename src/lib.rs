@@ -31,3 +31,7 @@ pub mod oidc;
 
 pub mod applications;
 pub mod ldap;
+
+pub mod radius;
+
+pub mod certificates;

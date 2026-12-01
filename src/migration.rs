@@ -19,6 +19,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20261201_000008_oidc::Migration),
             Box::new(m20261201_000009_service_oauth::Migration),
             Box::new(m20261201_000010_ldap::Migration),
+            Box::new(m20261201_000011_radius::Migration),
+            Box::new(m20261201_000012_certificates::Migration),
         ]
     }
 }
@@ -301,6 +303,58 @@ mod m20261201_000010_ldap {
         }
         async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
             Err(DbErr::Custom("LDAP migrations are irreversible".into()))
+        }
+    }
+}
+
+/// Network-only credentials and live access/VLAN policy.
+mod m20261201_000011_radius {
+    use super::*;
+    /// Register the dedicated RADIUS integration schema.
+    pub struct Migration;
+    impl MigrationName for Migration {
+        fn name(&self) -> &str {
+            "m20261201_000011_radius"
+        }
+    }
+    #[async_trait::async_trait]
+    impl MigrationTrait for Migration {
+        async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+            manager
+                .get_connection()
+                .execute_unprepared(include_str!("../migrations/0011_radius.sql"))
+                .await?;
+            Ok(())
+        }
+        async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+            Err(DbErr::Custom("RADIUS migrations are irreversible".into()))
+        }
+    }
+}
+
+/// Shared immutable account bindings for client certificate public keys.
+mod m20261201_000012_certificates {
+    use super::*;
+    /// Register certificate mappings independently from TLS trust configuration.
+    pub struct Migration;
+    impl MigrationName for Migration {
+        fn name(&self) -> &str {
+            "m20261201_000012_certificates"
+        }
+    }
+    #[async_trait::async_trait]
+    impl MigrationTrait for Migration {
+        async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+            manager
+                .get_connection()
+                .execute_unprepared(include_str!("../migrations/0012_certificates.sql"))
+                .await?;
+            Ok(())
+        }
+        async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+            Err(DbErr::Custom(
+                "certificate migrations are irreversible".into(),
+            ))
         }
     }
 }

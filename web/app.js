@@ -57,6 +57,7 @@ async function signedIn() {
 async function view(name) {
   show('account');
   $('app-password-value').textContent = ''; $('app-password-result').hidden = true;
+  $('radius-value').textContent = ''; $('radius-result').hidden = true;
   for (const section of ['profile', 'credentials', 'sessions', 'applications']) $(section + '-view').hidden = section !== name;
   $('account-title').textContent = name[0].toUpperCase() + name.slice(1);
   if (name === 'applications') {
@@ -73,6 +74,7 @@ async function view(name) {
     for (const credential of credentials) $('credential-list').append(row(credential.label, credential.kind + (credential.uuid === session.credential ? ' · This session' : ''), null));
     $('edit-credentials').disabled = !session.writable;
     await applicationPasswords();
+    $('generate-radius').disabled = !session.writable; $('delete-radius').disabled = !session.writable;
   } else {
     const sessions = await api('/persons/' + session.person + '/sessions'); $('session-list').replaceChildren();
     for (const item of sessions.filter(s => !s.revoked_at)) $('session-list').append(row(item.uuid === session.session ? 'This session' : 'Account session', 'Expires ' + new Date(item.expires_at).toLocaleString(), session.writable ? 'Revoke' : null, async () => { await api('/persons/' + session.person + '/sessions/' + item.uuid, 'DELETE'); if (item.uuid === session.session) location.assign('/ui'); else await view('sessions'); }));
@@ -187,3 +189,13 @@ $('app-password-form').onsubmit = action(async () => {
   $('app-password-value').textContent = credential.password; $('app-password-result').hidden = false;
 });
 $('dismiss-app-password').onclick = () => { $('app-password-value').textContent = ''; $('app-password-result').hidden = true; };
+
+// Network secrets are retrieved only on explicit request and cleared on navigation.
+for (const [id, method] of [['show-radius','GET'],['generate-radius','POST']]) $(id).onclick = action(async () => {
+  const result = await api('/persons/' + session.person + '/radius', method);
+  $('radius-value').textContent = result.secret; $('radius-result').hidden = false;
+});
+$('dismiss-radius').onclick = () => { $('radius-value').textContent = ''; $('radius-result').hidden = true; };
+$('delete-radius').onclick = action(async () => {
+  await api('/persons/' + session.person + '/radius', 'DELETE'); $('dismiss-radius').click(); inform('Network secret deleted.');
+});

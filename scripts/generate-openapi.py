@@ -156,5 +156,19 @@ route('/system/application/{name}','delete','Remove application and revoke devic
 route('/self/application-passwords','get','List eligible applications and own credential metadata')
 route('/self/application-passwords','post','Generate one application/device password, returned once',obj({'application':text,'label':text},['application','label']),status='201')
 route('/self/application-passwords/{id}','delete','Revoke one own device password',status='204')
+radius_config = obj({'allowed_groups':{'type':'array','maxItems':64,'items':uuid},'vlan_rules':{'type':'array','maxItems':64,'items':obj({'group':uuid,'vlan':{'type':'integer','minimum':1,'maximum':4094}},['group','vlan'])},'reply_attributes':{'type':'object','additionalProperties':text}},['allowed_groups','vlan_rules','reply_attributes'])
+route('/system/radius','get','Inspect network access and VLAN policy')
+route('/system/radius','put','Replace network policy',obj({'config':radius_config,'revision':{'type':'integer'}},['config','revision']))
+route('/persons/{id}/radius','get','Read own network secret')
+route('/persons/{id}/radius','post','Generate isolated network secret; admin resets do not disclose it',status='201')
+paths['/api/v1/persons/{id}/radius']['post']['responses']['204']={'description':'Another person reset without secret disclosure'}
+route('/persons/{id}/radius','delete','Remove a network secret',status='204')
+route('/radius/accounts/{entry}','get','Dedicated read-only RADIUS service obtains authorized control/reply attributes')
+route('/entries/{id}/certificates','get','Inspect public-key certificate mappings')
+route('/entries/{id}/certificates','post','Enroll a client certificate public key',obj({'certificate_pem':text,'label':text},['certificate_pem','label']),status='201')
+route('/entries/{id}/certificates/{certificate}','delete','Revoke one account certificate mapping',status='204')
+route('/radius/certificates/{fingerprint}','get','Dedicated RADIUS verifier checks key and immutable EAP identity')
+paths['/api/v1/radius/certificates/{fingerprint}']['get']['parameters']=[{'name':'fingerprint','in':'path','required':True,'schema':text},{'name':'identity','in':'query','required':True,'schema':uuid}]
+route('/radius/identities/{id}','get','Dedicated RADIUS service obtains current certificate-account VLAN policy')
 doc={'openapi':'3.1.0','info':{'title':'DGP Directory API','version':'0.1.0','description':'Versioned directory API. Sessions start read-only; reauthenticate with the original credential before writes. Personal data is projected according to current roles.'},'servers':[{'url':'/'}],'security':[{'bearer':[]},{'sessionCookie':[]}],'paths':paths,'components':{'securitySchemes':{'oauthAccessToken':{'type':'http','scheme':'bearer','description':'OIDC access token, distinct from directory API tokens'},'bearer':{'type':'http','scheme':'bearer'},'sessionCookie':{'type':'apiKey','in':'cookie','name':'__Host-dgp-session'},'credentialUpdate':{'type':'apiKey','in':'header','name':'X-DGP-Credential-Update'}},'schemas':schemas}}
 Path('docs/openapi.json').write_text(json.dumps(doc,indent=2)+'\n')

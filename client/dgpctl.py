@@ -151,6 +151,11 @@ def parser():
             if operation == 'set':
                 op.add_argument('--gidnumber', type=int); op.add_argument('--shell')
         if entity != 'group':
+            certificates = commands.add_parser('certificate', help='Preview client certificate management').add_subparsers(dest='operation',required=True)
+            for operation in ['status','create','delete']:
+                command = certificates.add_parser(operation); command.add_argument('entry')
+                if operation == 'create': command.add_argument('certificate_file'); command.add_argument('label')
+                elif operation == 'delete': command.add_argument('certificate')
             ssh = commands.add_parser('ssh').add_subparsers(dest='operation', required=True)
             for operation in ['list-publickeys', 'add-publickey', 'delete-publickey']:
                 op = ssh.add_parser(operation); op.add_argument('entry')
@@ -159,6 +164,9 @@ def parser():
             for operation in ['set-password', 'delete-password']:
                 posix.add_parser(operation).add_argument('entry')
         if entity == 'person':
+            radius = commands.add_parser('radius').add_subparsers(dest='operation', required=True)
+            for operation in ['generate-secret','show-secret','delete-secret']:
+                radius.add_parser(operation).add_argument('entry')
             emailed = commands.add_parser('send-reset-token'); emailed.add_argument('entry'); emailed.add_argument('--mail'); emailed.add_argument('--ttl',type=int,default=3600)
             reset = commands.add_parser('create-reset-token'); reset.add_argument('entry'); reset.add_argument('--ttl', type=int, default=3600)
         if entity == 'service-account':
@@ -185,6 +193,9 @@ def parser():
     ldap.add_parser('show')
     for operation in ['set-basedn', 'set-allow-password-bind', 'set-queryable-attrs']:
         ldap.add_parser(operation).add_argument('value')
+    radius = schema.add_parser('radius').add_subparsers(dest='operation', required=True)
+    radius.add_parser('show')
+    radius.add_parser('configure').add_argument('data_file', help='JSON network policy file without credentials')
     mail = schema.add_parser('mail').add_subparsers(dest='operation',required=True)
     mail.add_parser('show')
     configure_mail = mail.add_parser('configure')
@@ -326,6 +337,9 @@ def main(argv=None):
     if args.command == 'system':
         if args.action == 'download-schema': result = client.request('GET','/openapi.json')
         elif args.action == 'oauth2': result = oauth_command(client, args)
+        elif args.action == 'radius':
+            current = client.request('GET', '/api/v1/system/radius')
+            result = current if args.operation == 'show' else client.request('PUT', '/api/v1/system/radius', {'revision':current['revision'],'config':json.loads(Path(args.data_file).read_text())})
         elif args.action == 'application':
             base = '/api/v1/system/application'
             if args.operation == 'list': result = client.request('GET', base)
@@ -420,6 +434,12 @@ def main(argv=None):
             body = {'revision': current['revision'], 'shell': getattr(args, 'shell', None) or current.get('shell'), 'gidnumber': None if args.operation == 'reset-gidnumber' else (args.gidnumber if args.gidnumber is not None else current.get('gidnumber'))}
             result = client.request('PUT', endpoint + '/posix', body)
         emit(result, args.output); return
+    if args.action == 'certificate':
+        endpoint = '/api/v1/entries/' + item['uuid'] + '/certificates'
+        if args.operation == 'status': result = client.request('GET',endpoint)
+        elif args.operation == 'create': result = client.request('POST',endpoint,{'certificate_pem':Path(args.certificate_file).read_text(),'label':args.label})
+        else: result = client.request('DELETE',endpoint + '/' + str(UUID(args.certificate)))
+        emit(result,args.output); return
     if args.action == 'ssh':
         endpoint = '/api/v1/entries/' + item['uuid'] + '/ssh'
         if args.operation == 'list-publickeys': result = client.request('GET', endpoint)
@@ -428,6 +448,9 @@ def main(argv=None):
         emit(result, args.output); return
     if args.action == 'get': result = item
     elif args.action == 'delete': result = client.request('DELETE', target + '?revision=' + str(item['revision']))
+    elif args.action == 'radius':
+        method = {'generate-secret':'POST','show-secret':'GET','delete-secret':'DELETE'}[args.operation]
+        result = client.request(method, target + '/radius')
     elif args.action == 'credential':
         if args.operation == 'status': result = [item for item in client.request('GET', target + '/tokens') if item.get('generated_password')]
         else: result = client.request('POST' if args.operation == 'generate' else 'DELETE', target + '/generated-password', {'expires_at': args.expires_at} if args.operation == 'generate' else None)

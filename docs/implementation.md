@@ -9,7 +9,7 @@ solely because its foundation exists.
 | 00 Platform | Tunnelbana runtime, mandatory HTTPS, PostgreSQL 18, Compose, container tests; full identity platform pending |
 | 01 Accounts | Person CRUD/search, UUIDs, aliases, PII projection, history, validity, revisions, recycling and controlled self-service; service accounts implemented; anonymous, configurable denied names and keyed name memorials implemented |
 | 02 Groups | Group CRUD, shared namespace, nested/automatic membership, concurrent cycle rejection, built-in roles, live delegation and privileged-descendant protection implemented; CLI graph export available |
-| 03 Credentials | Staged passkeys/password-TOTP, recovery codes, single-use enrollment, encrypted material, soft locks and revocation implemented; application/device passwords implemented; attestation, RADIUS secrets, certificate auth and legacy imports pending; mandatory breach-list imports and separate machine passwords implemented |
+| 03 Credentials | Staged passkeys/password-TOTP, recovery codes, single-use enrollment, encrypted material, soft locks and revocation implemented; application/device passwords implemented; network-only RADIUS secrets and shared HTTP mTLS/EAP-TLS key mappings implemented; attestation and legacy imports pending; mandatory breach-list imports and separate machine passwords implemented |
 | 04 Authentication | Named read-only sessions, same-credential step-up, live policy/validity checks, revocation, domain epoch and bootstrap retirement implemented; verified public signup and email recovery implemented; inbound federation and identity verification pending |
 | 05 Account policy | Validated strict composition; session/privilege expiry, credential strength, password floors and result limits enforced; LDAP primary fallback is explicit opt-in; attestation enforcement awaits attested enrollment |
 | 06 Roles/access | Built-in capability evaluation, transaction-time rechecks, PII/mail projections and high-privilege delegation/recovery protection implemented; custom profiles and additional integration capabilities pending |
@@ -19,7 +19,7 @@ solely because its foundation exists.
 | 10 LDAP | TLS-only read-only bind/search/filter/compare/whoami, live API-token authority, reduced password views, scoped application passwords, attribute mappings, flattened membership, SSH/password-change publication, configurable base/limits and OpenLDAP container tests implemented |
 | 11 Unix/Linux | POSIX identities/private groups, isolated passwords, encrypted bounded offline cache, local-file precedence, native glibc NSS/PAM adapters and Debian container tests implemented; TPM, local group grafts, home aliases and additional distributions pending |
 | 12 SSH | Validated labeled person/service keys, owner/self management, direct/cached host helpers, validity and revocation implemented; OIDC publication implemented; LDAP publication implemented |
-| 13 RADIUS | Pending |
+| 13 RADIUS | Dedicated encrypted secrets, self-service/administrative lifecycle, live read-only integration authority, transitive allow groups, ordered VLAN rules, packaged FreeRADIUS PAP/PEAP-MSCHAPv2/EAP-TLS and real packet tests implemented |
 | 14 Replication/HA | Deferred by request; PostgreSQL primary does not implement leaderless peer replication |
 | 15 Directory sync | Pending |
 | 16 Declarative entries | Pending; schema migrations are not declarative entry reconciliation |
@@ -35,9 +35,8 @@ solely because its foundation exists.
 
 ## Next implementation slices
 
-1. RADIUS integration, including shared certificate enrollment for EAP-TLS and HTTP mTLS.
-2. Synchronization authority and declarative entry reconciliation.
-3. Monitoring, certificate/attestation/import credential paths, device enrollment,
+1. Synchronization authority and declarative entry reconciliation.
+2. Monitoring, attestation/import credential paths, device enrollment,
    remaining Unix host options, experimental portal administration and CLI tools.
 
 Features 14, 17, 18, 24 and 25 will be handled separately at the user's request.

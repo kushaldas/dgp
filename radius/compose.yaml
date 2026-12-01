@@ -1,0 +1,18 @@
+name: dgp-radius
+services:
+  radius:
+    image: dgp-radius:dev
+    build:
+      context: ..
+      dockerfile: radius/Dockerfile
+    ports:
+      - "1812:1812/udp"
+    volumes:
+      - ./data:/data:ro
+    read_only: true
+    tmpfs:
+      - /tmp:uid=10001,gid=10001,mode=0700
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped

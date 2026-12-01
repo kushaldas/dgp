@@ -1,0 +1,14 @@
+# Provision a read-only svc_ token in idm_radius_servers; keep this file private
+# because NAS shared secrets are local RADIUS credentials.
+uri = "https://idm.example.com"
+token_file = "/data/dgp-token"
+ca = "/data/dgp-ca.pem"
+certificate = "/data/cert.pem"
+key = "/data/key.pem"
+client_ca = "/data/client-ca.pem"
+# Optional OpenSSL hashed CA/CRL directory. Restart after replacing trust material.
+# client_crl_path = "/data/client-trust"
+
+[[radius_clients]]
+ipaddr = "192.0.2.10"
+secret = "replace-this-with-a-random-NAS-secret"

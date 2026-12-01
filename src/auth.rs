@@ -41,6 +41,8 @@ impl BootstrapToken {
 pub enum Operator {
     /// Initial provisioning, until explicitly retired.
     Bootstrap,
+    /// Runtime-verified client certificate with a live account/key mapping.
+    Certificate(crate::certificates::Proof),
     /// Digest of a domain-signed opaque session token.
     Session(String),
     /// Digest of an independently revocable machine API token.
@@ -109,6 +111,7 @@ impl Operator {
     /// Resolve current session and policy. Call again after acquiring the write lock.
     pub async fn access<C: ConnectionTrait>(&self, db: &C) -> Result<Access, ApiError> {
         match self {
+            Self::Certificate(proof) => crate::certificates::access(db, proof).await,
             Self::Bootstrap => {
                 let enabled: bool = sql::one(
                     db,
@@ -267,9 +270,23 @@ impl FromRequest for Operator {
     fn from_request(request: &HttpRequest, _: &mut Payload) -> Self::Future {
         let state = request.app_data::<web::Data<AppState>>().cloned();
         let supplied = extract_token(request);
+        // Explicit bearer/cookie authentication takes precedence; invalid credentials
+        // must never silently fall back to another identity on the same connection.
+        let certificate = if !request.headers().contains_key("authorization")
+            && request.cookie("__Host-dgp-session").is_none()
+        {
+            crate::certificates::from_connection(request)
+        } else {
+            Ok(None)
+        };
         let basic = basic_credentials(request).map(|pair| pair.map(|(name, _)| name));
         Box::pin(async move {
             let state = state.ok_or(ApiError::Unavailable)?;
+            if let Some(proof) = certificate? {
+                let principal = Self::Certificate(proof);
+                principal.access(&state.db).await?;
+                return Ok(principal);
+            }
             let value = supplied?;
             let principal = if state.token.matches(&value) {
                 Self::Bootstrap

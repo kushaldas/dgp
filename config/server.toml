@@ -10,3 +10,9 @@ index_html = "../web/index.html"
 [tls]
 cert_path = "/run/dgp/server.crt"
 key_path = "/run/dgp/server.key"
+
+# Optional, verified client certificates for local development. Enrollment is
+# still required; an arbitrary certificate from this CA has no directory identity.
+[tls.client_auth]
+ca_paths = ["/run/dgp/ca.crt"]
+required = false

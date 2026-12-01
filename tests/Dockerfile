@@ -15,3 +15,9 @@ COPY unix/ ./unix/
 RUN make -C unix CPPFLAGS='-DDGP_SOCKET=\"/tmp/dgp-unixd.sock\"' \
     && cp unix/libnss_dgp.so.2 /lib/$(gcc -dumpmachine)/libnss_dgp.so.2 \
     && cp unix/pam_dgp.so /lib/$(gcc -dumpmachine)/security/pam_dgp.so
+
+# Real RADIUS and EAP clients run inside this test image, never on the host.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    freeradius freeradius-rest freeradius-utils eapoltest \
+    && rm -rf /var/lib/apt/lists/*
+COPY radius/ ./radius/
