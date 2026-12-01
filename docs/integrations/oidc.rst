@@ -2,8 +2,8 @@ OAuth 2.0 and OpenID Connect
 ============================
 
 DGP acts as an authorization server and OpenID Provider for registered clients.
-Each application has its own issuer and keys. Inbound federation, device-code
-preview and the OAuth tester are not yet implemented.
+Each application has its own issuer and keys. Device authorization and a standalone
+registration tester are available. Inbound federation is not yet implemented.
 
 Register an application
 -----------------------
@@ -165,3 +165,66 @@ normal grant/session revocation retires tokens already issued.
 Issuance and code review have persistent per-minute global, client/account and
 socket-peer limits. See the HTTP API documentation for exact limits. Failed code
 lookups consume the review budget; proxy forwarding headers do not bypass it.
+
+Test a client registration
+--------------------------
+
+The bundled ``dgp-oidc-test`` starts a small HTTPS callback server and performs one
+complete authorization-code exchange. It uses no DGP database or administrator
+credential. It works with a DGP client registration or another compatible OpenID
+Provider. Copy ``config/oidc-test.toml.example`` and configure::
+
+   issuer = "https://identity.example.com/oauth2/openid/tester"
+   client_id = "tester"
+   redirect_uri = "https://localhost:9443/callback"
+   tls_certificate = "/private/localhost.crt"
+   tls_private_key = "/private/localhost.key"
+   client_secret_file = "/private/client-secret"
+   ca_path = "/private/ca.crt"
+   scope = "openid profile"
+   timeout_seconds = 300
+
+Register that exact redirect URI and permit the requested scopes for the test
+user. Omit ``client_secret_file`` for a public client. The private key and secret
+must be regular files with no group/other permission bits (for example mode
+``0600``). File paths are resolved relative to the process working directory.
+The callback certificate must cover the redirect hostname and be trusted by the
+browser. ``ca_path`` extends the tester's trust for outbound provider HTTPS; it
+does not install browser trust.
+
+Run the installed executable::
+
+   dgp-oidc-test --config /private/tester.toml
+
+Or use the application image, with the configuration and certificates mounted
+read-only. Set ``bind = "0.0.0.0:9443"`` in the container configuration and make
+the private files readable by image user 10001::
+
+   docker run --rm -p 127.0.0.1:9443:9443 \
+     -v /private/tester:/private:ro \
+     dgp:dev oidc-test --config /private/tester.toml
+
+The first JSON line contains ``authorization_url`` and ``redirect_uri``. Open
+the authorization URL in the browser, sign in and approve the requested scopes.
+The callback page reports success or failure on a white background. On success,
+the terminal prints a second JSON object containing ``verified``, ``issuer``,
+``subject``, ``client_id``, ``scope``, ``userinfo_verified`` and
+``id_token_algorithm``. Exit status is zero only after successful verification.
+Access, refresh and ID tokens and client secrets are never printed or saved.
+
+The tester verifies TLS, discovery issuer, exact callback origin/path, unique
+callback parameters, state, advertised authorization-response issuer, S256 PKCE,
+ID-token signature, issuer, audience, nonce and time constraints. Present
+``at_hash`` and ``c_hash`` values are checked. When UserInfo is advertised, its
+subject must match the verified ID token. ES256 is the default accepted signature
+algorithm; ``legacy_crypto = true`` selects RS256 explicitly.
+
+The default listener is ``127.0.0.1`` on the redirect URI's port. Redirect URIs
+must use HTTPS without query strings, fragments or credentials. The process
+exits after one valid callback or the configured timeout (default 300 seconds,
+allowed range 5--600). Unrelated callbacks do not consume the pending sign-in.
+A matching callback claims it once, including a provider denial or token failure.
+Outbound requests have fixed connection/read/total timeouts, never follow
+redirects and reject response bodies over 1 MiB. Discovery failure usually means
+an incorrect issuer, CA trust problem, unreachable endpoint or invalid metadata;
+callback verification failures return a generic error without upstream secrets.

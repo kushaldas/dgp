@@ -46,3 +46,5 @@ Decisions
 * :download:`ADR 0034: Single-factor primary-password migration <../adr/0034-single-factor-primary-password-migration.md>`
 
 * :download:`0035: Session-bound OAuth device authorization <../adr/0035-session-bound-oauth-device-authorization.md>`
+
+* :download:`0036: Standalone OIDC registration tester <../adr/0036-standalone-oidc-registration-tester.md>`

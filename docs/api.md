@@ -1266,3 +1266,14 @@ socket peer for issuance and 300 global/10 per account/30 per socket peer for co
 review. Invalid code attempts consume the same persistent budget. Forwarded IP
 headers do not change these buckets. Responses are not cacheable; codes and
 confirmation tokens must not be logged by integrations.
+
+## Standalone OIDC tester
+
+`dgp-oidc-test --config FILE` is a relying-party executable, not a directory API
+endpoint. It prints an initial JSON line with `authorization_url` and
+`redirect_uri`; successful verification prints a second object with `verified`,
+`issuer`, `subject`, `client_id`, `scope`, `userinfo_verified` and
+`id_token_algorithm`. Failure exits nonzero with a generic diagnostic and no
+issued tokens. See `docs/integrations/oidc.rst` for the TOML configuration,
+callback contract and validation limits. The application image exposes it as
+`oidc-test` without requiring server secrets or database access.

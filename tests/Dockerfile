@@ -14,6 +14,7 @@ RUN make -C unix CPPFLAGS='-DDGP_SOCKET=\"/tmp/dgp-unixd.sock\"' \
     && cp unix/libnss_dgp.so.2 /lib/$(gcc -dumpmachine)/libnss_dgp.so.2 \
     && mkdir -p /usr/local/libexec && cp unix/dgp-tpm /usr/local/libexec/dgp-tpm \
     && cp unix/pam_dgp.so /lib/$(gcc -dumpmachine)/security/pam_dgp.so
+COPY --from=dgp:dev /usr/local/bin/dgp-oidc-test /usr/local/bin/dgp-oidc-test
 # Test edits must not reinstall distribution packages or rebuild native adapters.
 COPY tests/ ./tests/
 COPY client/ ./client/

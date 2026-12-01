@@ -22,7 +22,8 @@ The sequence covers:
 
 1. Upstream source-fingerprint check, rustfmt, Clippy with warnings denied, Rust
    tests and rustdoc with warnings denied.
-2. Application and Python 3.15/uv/Chromium acceptance images.
+2. Application release image, followed by Python 3.15/uv/Chromium acceptance
+   images that copy its exact ``dgp-oidc-test`` binary.
 3. API, browser, PostgreSQL and real protocol integration tests.
 4. A separate disposable mount-capable home-test client.
 5. Native Ubuntu, Fedora and AlmaLinux NSS/PAM clients.
@@ -33,6 +34,9 @@ The sequence covers:
 
 No test disables HTTPS verification. LDAP, SMTP, RADIUS, SSH and source-directory
 fixtures run real local processes inside test containers, not host services.
+The OAuth tester runs against both DGP and an independent TLS provider with real
+ECDSA signatures and deliberately invalid claims. Its callback/browser traffic
+uses the same generated CA.
 Software-TPM tests use isolated TPM instances and do not expose the host TPM.
 Privileged bind-mount tests mount no host homes and expose no Docker socket.
 

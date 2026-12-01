@@ -45,3 +45,6 @@ pub mod observability;
 pub mod identify;
 
 pub mod attestation;
+
+/// Verified, bounded HTTPS for relying-party integrations.
+pub mod outbound;

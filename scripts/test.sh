@@ -27,7 +27,9 @@ cleanup() {
 trap cleanup EXIT INT TERM
 docker compose build init
 docker compose --profile test run --rm --no-deps checks
-docker compose build app tests home-tests unix-ubuntu-tests unix-fedora-tests unix-almalinux-tests
+# Tests copy the release tester binary, so the application image must exist first.
+docker compose build app
+docker compose build tests home-tests unix-ubuntu-tests unix-fedora-tests unix-almalinux-tests
 docker compose up -d --wait app
 # Precreate only the collector's output file with its container UID.
 docker compose --profile test run --rm --no-deps --entrypoint sh tests -c 'touch /data/migrations.d/otel-traces.jsonl && chown 10001:10001 /data/migrations.d/otel-traces.jsonl'

@@ -157,3 +157,8 @@ OIDC applications use per-client issuers, code/S256 PKCE, a white consent page,
 live directory scopes and persisted single-use refresh tokens. Configure them
 with `dgpctl system oauth2`; see [the API contract](docs/api.md#openid-connect)
 and [ADR 0010](docs/adr/0010-directory-owned-oidc.md).
+
+The application image also includes an independent OIDC registration tester:
+`docker run --rm dgp:dev oidc-test --help`. Configure trusted callback TLS and
+provider registration using `config/oidc-test.toml.example`; the complete guide
+is in `docs/integrations/oidc.rst`.

@@ -1,0 +1,16 @@
+# Register this exact redirect URI on the provider before running the tester.
+issuer = "https://identity.example.com/oauth2/openid/tester"
+client_id = "tester"
+redirect_uri = "https://localhost:9443/callback"
+tls_certificate = "/private/localhost.crt"
+tls_private_key = "/private/localhost.key"
+# Confidential clients only. Both this file and the TLS key need mode 0600/0400.
+# client_secret_file = "/private/client-secret"
+# Additional CA trust for a private provider certificate:
+# ca_path = "/private/ca.crt"
+scope = "openid profile"
+timeout_seconds = 300
+# Listen on all container interfaces only when publishing the callback port.
+# bind = "0.0.0.0:9443"
+# Explicit compatibility mode for providers issuing RS256 instead of ES256:
+# legacy_crypto = true

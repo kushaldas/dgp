@@ -44,7 +44,7 @@ Implemented feature areas
      - Advanced operations remain CLI/API.
    * - 09 OAuth/OIDC
      - Per-client issuers, code/PKCE, consent, refresh/revocation, claims, keys, service grants and session-bound device authorization.
-     - Inbound federation and OAuth tester pending.
+     - Inbound federation pending; HTTPS OAuth tester available.
    * - 10 LDAP
      - TLS-only read/search/compare/bind, application passwords and reduced live views.
      - No writes, StartTLS, SASL or paged-search control.
@@ -77,7 +77,7 @@ Implemented feature areas
      - Branding does not change authority.
    * - 23 Tooling
      - Python 3.15 CLI, sessions, structured setters, raw API, schema inspection, graphs and OpenAPI/Swagger.
-     - Remaining integration commands and OAuth tester pending.
+     - HTTPS OAuth tester available; remaining integration commands pending.
 
 Explicitly deferred chapters
 ----------------------------

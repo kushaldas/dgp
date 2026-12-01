@@ -23,7 +23,7 @@ RUN sha256sum --quiet -c docs/tunnelbana-source.sha256
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/workspace/dgp/target,sharing=locked \
     find src ../tunnelbana/crates ../tunnelbana/vendor -type f -name '*.rs' -exec touch {} + \
-    && cargo build --locked --release && cp target/release/dgp /usr/local/bin/dgp
+    && cargo build --locked --release && cp target/release/dgp target/release/dgp-oidc-test /usr/local/bin/
 
 FROM debian:trixie-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -32,7 +32,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && groupadd --gid 10001 dgp \
     && useradd --uid 10001 --gid dgp --no-create-home dgp
 WORKDIR /app
-COPY --from=build /usr/local/bin/dgp /usr/local/bin/dgp
+COPY --from=build /usr/local/bin/dgp /usr/local/bin/dgp-oidc-test /usr/local/bin/
 COPY config/ /app/config/
 COPY web/ /app/web/
 COPY deploy/entrypoint.sh /usr/local/bin/dgp-entrypoint
