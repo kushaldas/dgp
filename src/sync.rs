@@ -1,4 +1,6 @@
 //! Source-scoped SCIM batches with atomic checkpoints and database-enforced ownership.
+mod host;
+
 use crate::{
     api::AppState, auth::Operator, domain::PersonInput, error::ApiError, groups, security, sql,
 };
@@ -413,8 +415,14 @@ async fn bulk(
     {
         return Err(ApiError::Invalid("invalid SCIM batch or bounds"));
     }
-    let digest =
-        security::token_hash(&serde_json::to_string(&input).map_err(|_| ApiError::Unavailable)?);
+    let serialized = serde_json::to_string(&input).map_err(|_| ApiError::Unavailable)?;
+    // Password-bearing batches must not leave an offline verifier in the replay ledger.
+    let digest = format!(
+        "hmac-sha256:{}",
+        state
+            .secrets
+            .name_hash(&format!("dgp:sync-batch:{serialized}"))
+    );
     let tx = state.db.begin().await?;
     groups::lock_graph(&tx).await?;
     let source_id = source(&tx, &hash).await?;
@@ -425,7 +433,12 @@ async fn bulk(
     )
     .await?
     {
-        if row.try_get::<String>("", "digest")? != digest {
+        let previous: String = row.try_get("", "digest")?;
+        // Pre-import releases stored only metadata batches with an unkeyed digest.
+        let matches = previous == digest
+            || (!previous.starts_with("hmac-sha256:")
+                && previous == security::token_hash(&serialized));
+        if !matches {
             return Err(ApiError::Conflict);
         }
         return Ok(HttpResponse::Ok()
@@ -495,7 +508,8 @@ async fn bulk(
                 }) {
                     return Err(ApiError::Conflict);
                 }
-                let attrs = scim_attributes(kind, data)?;
+                let mut attrs = scim_attributes(kind, data)?;
+                let host_attrs = host::take(&mut attrs);
                 apply_entry(
                     &tx,
                     &state,
@@ -507,6 +521,7 @@ async fn bulk(
                     &mut memberships,
                 )
                 .await?;
+                host::apply(&tx, &state, id, kind, host_attrs, &yielded).await?;
                 if owned.is_none() {
                     sql::exec(
                         &tx,
@@ -703,9 +718,19 @@ fn scim_attributes(kind: &str, data: &Value) -> Result<Value, ApiError> {
             .as_object()
             .ok_or(ApiError::Invalid("extension must be an object"))?
         {
-            if !["legal_name", "valid_from", "expires_at", "description"].contains(&key.as_str())
-                || attrs.get(key).is_some()
-            {
+            let allowed = if kind == "person" {
+                &[
+                    "legal_name",
+                    "valid_from",
+                    "expires_at",
+                    "posix",
+                    "ssh_public_keys",
+                    "unix_password",
+                ][..]
+            } else {
+                &["description", "posix"][..]
+            };
+            if !allowed.contains(&key.as_str()) || attrs.get(key).is_some() {
                 return Err(ApiError::Invalid(
                     "unsupported or duplicate extension attribute",
                 ));

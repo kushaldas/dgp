@@ -19,6 +19,8 @@ from dgp_client import Client, ApiError
 USER = 'urn:ietf:params:scim:schemas:core:2.0:User'
 GROUP = 'urn:ietf:params:scim:schemas:core:2.0:Group'
 BULK = 'urn:ietf:params:scim:api:messages:2.0:BulkRequest'
+ACCOUNT = 'urn:dgp:params:scim:schemas:extension:1.0:Account'
+GROUP_EXTENSION = 'urn:dgp:params:scim:schemas:extension:1.0:Group'
 
 
 def private_file(path):
@@ -49,6 +51,15 @@ class Consumer(LDAPObject, SyncreplConsumer):
         self.simple_bind_s(config['bind_dn'], private_file(config['password_file']))
         self.uuid_attribute=config.get('uuid_attribute','entryUUID').lower()
         if self.uuid_attribute not in ('entryuuid','nsuniqueid'): raise ValueError('uuid_attribute must be entryUUID or nsUniqueId')
+        # Additional source authority is explicit; never guess credential attributes.
+        self.import_posix = config.get('import_posix', False)
+        if not isinstance(self.import_posix, bool): raise ValueError('import_posix must be boolean')
+        self.ssh_attribute = config.get('ssh_attribute', '').lower()
+        if self.ssh_attribute not in ('', 'sshpublickey', 'ipasshpubkey'):
+            raise ValueError('ssh_attribute must be sshPublicKey or ipaSshPubKey')
+        self.password_attribute = config.get('unix_password_attribute', '').lower()
+        if self.password_attribute not in ('', 'userpassword', 'sambantpassword', 'ipanthash'):
+            raise ValueError('Unsupported machine-password source attribute')
         self.config = config
         self.checkpoint = checkpoint
         self.namespace = UUID(checkpoint['source'])
@@ -168,6 +179,41 @@ class Consumer(LDAPObject, SyncreplConsumer):
                 data={'schemas':[GROUP],'externalId':external,'displayName':single('cn'),
                       'members':[{'value':value} for value in members]}
                 kind='Groups'
+            extra = {}
+            if self.import_posix:
+                number = single('uidnumber' if person else 'gidnumber')
+                if number is not None:
+                    if not number.isascii() or not number.isdecimal(): raise ValueError('Invalid source POSIX number')
+                    # DGP uses one number as account UID and private GID. Do not silently
+                    # change a source's distinct primary-group semantics.
+                    if person and single('gidnumber') != number:
+                        raise ValueError('Source UID/GID differ; explicitly remap before importing')
+                    extra['posix'] = {'gidnumber':int(number), 'shell':single('loginshell','/bin/sh') if person else '/bin/sh'}
+                # Missing POSIX attributes preserve existing allocations, which are
+                # retained across deletion to prevent numeric identity reuse.
+            if person and self.ssh_attribute:
+                values = attrs.get(self.ssh_attribute, [])
+                if len(values)>64: raise ValueError('Too many source SSH keys')
+                extra['ssh_public_keys'] = {'ldap-'+hashlib.sha256(v).hexdigest()[:32]:v.decode('utf-8') for v in values}
+            if person and self.password_attribute:
+                values = attrs.get(self.password_attribute, [])
+                if len(values)>1: raise ValueError('Source password attribute must have one value')
+                if not values:
+                    extra['unix_password'] = None
+                else:
+                    value = values[0]
+                    if len(value)>4096: raise ValueError('Source password exceeds import bound')
+                    if self.password_attribute == 'ipanthash':
+                        if len(value)!=16: raise ValueError('Invalid binary IPA password hash')
+                        encoded = 'ipaNTHash: '+base64.b64encode(value).decode('ascii')
+                    else:
+                        encoded = value.decode('utf-8')
+                        if self.password_attribute == 'sambantpassword': encoded = 'sambaNTPassword: '+encoded
+                    extra['unix_password'] = encoded
+            if extra:
+                extension = ACCOUNT if person else GROUP_EXTENSION
+                data['schemas'].append(extension)
+                data[extension] = extra
             operations.append({'method':'PUT','path':'/'+kind+'/'+self.identity(external),'data':data})
         for external in sorted(self.deleted):
             entry=self.existing.get(external)
@@ -183,9 +229,12 @@ def synchronize(config):
     checkpoint=client.request('GET','/scim/v2/SyncState')
     consumer=Consumer(config['source'],checkpoint)
     try:
+        attributes=['objectClass','uid','cn','displayName','mail','member','uniqueMember','memberUid','nsAccountLock','entryUUID','nsUniqueId']
+        if consumer.import_posix: attributes.extend(['uidNumber','gidNumber','loginShell'])
+        attributes.extend(a for a in (consumer.ssh_attribute, consumer.password_attribute) if a)
         msgid=consumer.syncrepl_search(config['source']['base'],ldap.SCOPE_SUBTREE,mode='refreshOnly',
             filterstr=config['source'].get('filter','(|(objectClass=inetOrgPerson)(objectClass=groupOfNames))'),
-            attrlist=['objectClass','uid','cn','displayName','mail','member','uniqueMember','memberUid','nsAccountLock','entryUUID','nsUniqueId'])
+            attrlist=attributes)
         consumer.syncrepl_poll(msgid,timeout=60,all=1)
         if consumer.cookie is None: raise ValueError('Source did not provide a completed synchronization cookie')
         operations=consumer.operations()

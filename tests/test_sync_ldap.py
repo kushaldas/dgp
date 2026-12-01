@@ -21,6 +21,7 @@ def ldap_source(tmp_path,request):
 include /etc/ldap/schema/cosine.schema
 include /etc/ldap/schema/inetorgperson.schema
 include /etc/ldap/schema/nis.schema
+attributetype ( 1.3.6.1.4.1.55555.1.4 NAME 'ipaSshPubKey' EQUALITY octetStringMatch SYNTAX 1.3.6.1.4.1.1466.115.121.1.40 )
 pidfile {root}/slapd.pid
 argsfile {root}/slapd.args
 modulepath /usr/lib/ldap

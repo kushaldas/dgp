@@ -23,14 +23,16 @@ settings composed from all ancestors. Policy field names are snake_case versions
 of feature 05's settings. Omitted settings on ordinary groups do not override
 other groups. The automatic people-policy group supplies platform defaults;
 allowlists intersect, credential strength and password floors increase, and
-session, write, and search limits decrease. These routes currently retain the
-bootstrap authentication boundary while named-principal authorization is added.
+session, write, and search limits decrease. Live capabilities, delegation and
+source ownership are rechecked at the transaction boundary.
 
-This preview API is operator-only. Every `/api/v1` route requires
-`Authorization: Bearer <bootstrap-token>`, including reads and recycle inspection.
-It exposes personal data only to that operator. There is no anonymous directory
-view, user login, or service-account token support yet. HTTPS is mandatory.
-Responses use `Cache-Control: no-store`; JSON bodies are limited to 16 KiB.
+Protected API routes accept named sessions, scoped service credentials, or the
+bootstrap bearer while bootstrap remains enabled. Named sessions begin read-only;
+same-credential reauthentication opens a short write window. Dedicated public
+routes expose a reduced directory view when anonymous access is enabled. PII and
+mail projections depend on current capabilities. HTTPS is mandatory. Responses
+use `Cache-Control: no-store`; ordinary JSON bodies are limited to 16 KiB, with
+explicit larger limits for the documented integration and upload endpoints.
 
 ## Routes
 
@@ -45,7 +47,7 @@ Responses use `Cache-Control: no-store`; JSON bodies are limited to 16 KiB.
 | GET | `/api/v1/recycle-bin/{uuid}` | Inspect recycled person |
 | POST | `/api/v1/recycle-bin/{uuid}/revive?revision=N` | Restore same UUID and attributes |
 | GET | `/status` | Public readiness: JSON boolean, 200 or 503 |
-| GET | `/ui` | Public landing page; no directory data |
+| GET | `/ui` | Sign-in and authenticated account portal; directory data is loaded through authorized APIs |
 
 ## Create and replace
 
@@ -68,23 +70,25 @@ history, deletion time, or revision in the body.
 Names are normalized to lowercase ASCII, 1-64 characters, start with a letter,
 and otherwise allow letters, digits, dot, underscore and hyphen. `admin`,
 `idm_admin`, `anonymous`, `root`, `token`, and the `idm_` prefix are reserved.
-Configurable denied names are not yet implemented. Display/legal names have a
+Configurable denied names are enforced in addition to intrinsic reservations. Display/legal names have a
 256-character limit, cannot be all whitespace, and cannot contain control
 characters. Mail allows at most 16 distinct ASCII addresses using an unquoted
-addr-spec subset; the first address is primary. Mailbox ownership verification
-and email delivery are not yet implemented.
+addr-spec subset; the first address is primary. Public signup verifies mailbox
+ownership and configured mail workers deliver queued notifications. Administrative
+metadata editing does not itself prove mailbox ownership.
 
 Responses include the editable attributes plus `uuid`, `name_history`,
 `revision`, `created_at`, `updated_at`, `deleted_at`, and `status`. Use UUIDs as
-foreign keys. Renaming retains the old name in history, but does not reserve old
-names against reassignment: the optional HMAC name memorial feature is pending.
+foreign keys. Renaming retains the old name in history. Enabling
+`hmac_name_feature` records keyed name memorials, preventing reassignment to a
+different UUID; existing memorials remain protected if recording is later disabled.
 Current names of recycled entries remain reserved.
 
 Dates require RFC 3339 with an explicit offset and are returned in UTC. Status is
 `recycled` if deleted, otherwise `expired` at or after expiry, otherwise `pending`
 before the start date, otherwise `active`. Expiry takes precedence even when the
 window is inverted. Clear `expires_at` with null to unlock an expired person.
-These are lifecycle records; no authentication path is enabled in this milestone.
+Every authentication and integration path rechecks current account validity.
 
 ## Concurrency and errors
 
@@ -641,9 +645,10 @@ The separate `/scim/v2` interface accepts **only** a dedicated source bearer tok
 - User data requires the core SCIM User schema and immutable `externalId`; supported
   fields are `userName`, `displayName`, `emails:[{value,primary}]`, `active`, and the
   `urn:dgp:params:scim:schemas:extension:1.0:Account` object with `legal_name`,
-  `valid_from` and `expires_at`. Group data uses the core Group schema,
+  `valid_from`, `expires_at`, `posix`, `ssh_public_keys` and `unix_password`.
+  Group data uses the core Group schema,
   `displayName` as canonical group name, `members:[{value:UUID}]`, and the
-  `urn:dgp:params:scim:schemas:extension:1.0:Group` object with `description`.
+  `urn:dgp:params:scim:schemas:extension:1.0:Group` object with `description` and `posix`.
   Unknown attributes fail validation. PUT replaces supplied attributes and preserves
   omitted ones. Existing yielded attributes remain untouched by the source.
 
@@ -654,7 +659,10 @@ revisions and malformed entries roll back the whole request. An exact batch-UUID
 retry returns its prior committed result; reuse with changed content conflicts.
 Tokens are revalidated even on retries. The response has the SCIM BulkResponse
 schema, batch UUID, new revision and state. Partial-success SCIM bulk mode is not
-supported. Passwords and other secret-bearing SCIM attributes are rejected.
+supported. Machine-password imports use the bounded write-only extension described
+below; other secret-bearing SCIM attributes are rejected. New replay records use
+a domain-separated keyed digest rather than a public hash of password-bearing
+batches. Historical metadata-only replay records remain readable.
 
 Database guards enforce source ownership across profile, group, membership,
 credential, POSIX, SSH, application-password, network-secret and certificate
@@ -1134,3 +1142,42 @@ Use `dgpctl person|service-account posix import-password ENTRY HASH_FILE`; use `
 for stdin. The hash is read from the bounded file/stream and never supplied as a
 command-line argument or printed on success. These imports affect only machine
 passwords, not interactive MFA/passkeys or primary authentication assurance.
+
+## Source-owned host attribute transfers
+
+The SCIM Account extension accepts `posix`, `ssh_public_keys` and `unix_password`;
+the Group extension accepts `posix`. These fields are available only in the
+source-authenticated bulk endpoint, not declarative entry files. For example:
+
+```json
+{"urn:dgp:params:scim:schemas:extension:1.0:Account": {
+  "posix": {"gidnumber": 10042, "shell": "/bin/bash"},
+  "ssh_public_keys": {"workstation": "ssh-ed25519 ..."},
+  "unix_password": "{SSHA512}..."
+}}
+```
+
+Include the extension URN in `schemas`. POSIX numbers use the directory's single
+UID/private-GID model and ordinary uniqueness/range checks. A group can also
+receive an explicit number. Missing fields preserve existing state. POSIX null
+is rejected: numeric allocations remain reserved after deletion. SSH values are
+a complete map of at most 64 labels to validated public keys; `{}` removes keys.
+Machine passwords accept the same bounded encodings as administrative imports;
+null removes the machine password. Hashes are encrypted, never returned, and
+upgrade after proof without being downgraded by unchanged source material.
+
+Yielded host fields are ignored, including on initial creation. Other fields
+remain subject to the live source binding and database guards. A bad key, invalid
+hash, numeric conflict or foreign entry rejects the whole batch and checkpoint.
+
+The RFC 4533 worker has explicit `[source]` options: `import_posix = true`,
+`ssh_attribute = "sshPublicKey"` or `"ipaSshPubKey"`, and
+`unix_password_attribute = "userPassword"`, `"sambaNTPassword"` or `"ipaNTHash"`.
+The last accepts a 16-byte binary IPA NT hash. These mappings are off by default;
+configuration changes require force-refresh. Configured attributes must be
+readable by the worker: an absent password removes the source-owned machine
+password and an absent SSH attribute removes source-owned keys. Unconfigured
+mappings preserve local state. Missing POSIX attributes preserve allocated IDs.
+The worker rejects distinct account `uidNumber`/`gidNumber` values because DGP
+uses one UID/private GID; use an explicit reviewed remapping before import.
+Primary interactive-password transfer remains separate from machine passwords.

@@ -34,3 +34,4 @@
 | [0030](0030-explicit-anonymous-cli.md) | Explicit public CLI selection without credential inheritance | Accepted |
 | [0031](0031-distribution-pam-stacks.md) | Native Linux distribution acceptance and local PAM fallback | Accepted |
 | [0032](0032-portable-legacy-machine-passwords.md) | Bounded portable machine-password imports with verified upgrades | Accepted |
+| [0033](0033-source-owned-host-attribute-transfer.md) | Atomic source-owned POSIX, SSH and machine-password transfer | Accepted |

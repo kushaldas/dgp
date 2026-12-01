@@ -16,3 +16,12 @@ uuid_attribute = "entryUUID"
 # Set uuid_attribute = "nsUniqueId" for native 389/FreeIPA content sync.
 # Use base = "cn=accounts,dc=example,dc=com" and a filter matching the selected
 # posixAccount/groupOfNames entries. The UUID is entryUUID or nsUniqueId.
+
+# Opt in only after granting the worker read access to these source attributes.
+# DGP accounts use one UID/private GID: source uidNumber and gidNumber must match.
+# import_posix = true
+# ssh_attribute = "ipaSshPubKey" # or sshPublicKey
+# unix_password_attribute = "userPassword" # or sambaNTPassword / binary ipaNTHash
+# An absent configured password removes the imported machine password; an absent
+# SSH attribute removes source-owned SSH keys. Omitted mappings preserve them.
+# Changing mappings requires system sync force-refresh before the next run.
