@@ -15,6 +15,14 @@ uid_attr_map = "name" # or "spn" for account@directory-host
 gid_attr_map = "name" # independent presentation for group names
 home_attr = "uuid"
 home_prefix = "/home"
+home_alias = "none" # or "name" / "spn"
+home_strategy = "symlink" # or "bind" with separate backing and mount prefixes
+# home_mount_prefix = "/home" # bind mount destination; backing home_prefix can be /u
+use_etc_skel = true
+# skel_path = "/etc/skel"
+selinux = true # automatically inactive when SELinux is absent
+tasks_socket_path = "/run/dgp/unixd-tasks.sock"
+tasks_state_path = "/var/lib/dgp-unixd-tasks"
 default_shell = "/bin/sh"
 
 [provider]

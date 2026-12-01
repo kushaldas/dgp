@@ -1,7 +1,7 @@
 # Unix clients and SSH
 
 Install `client/` with its `unix` extra into a root-managed environment. It provides
-`dgp-unixd` and `dgp-authorized-keys`. Build `unix/Makefile` with the distribution's
+`dgp-unixd`, `dgp-unixd-tasks` and `dgp-authorized-keys`. Build `unix/Makefile` with the distribution's
 C compiler, json-c, PAM and TPM2-TSS development packages (`libtss2-dev` and
 `pkg-config` on Debian). Install the compiled `dgp-tpm` helper in
 `/usr/local/libexec/dgp-tpm`, owned by root and executable without setuid. Install `libnss_dgp.so.2` in the
@@ -10,7 +10,8 @@ container test image compiles both with warnings treated as errors.
 
 Copy `unix/unixd.example.toml` to `/etc/dgp/unixd.toml`, set the verified HTTPS origin
 and CA, and list the POSIX groups permitted to log in. An empty list denies all
-logins. Start the supplied `unix/dgp-unixd.service`. The daemon resolves local
+logins. Install both supplied `unix/dgp-unixd.service` and
+`unix/dgp-unixd-tasks.service`; starting unixd also starts its required tasks service. The daemon resolves local
 `/etc/passwd` and `/etc/group` entries first, without recursive NSS calls. Explicit
 local-account override names can opt out of this precedence.
 
@@ -26,14 +27,16 @@ For a dedicated PAM service, the minimal policy is:
 ```text
 auth required pam_dgp.so
 account required pam_dgp.so
-session required pam_mkhomedir.so skel=/etc/skel umask=0077
+session required pam_dgp.so
 ```
 
 When integrating into an existing distribution stack, retain its local-account
-fallback and administration access. The current client delegates privileged home
-creation to the distribution's `pam_mkhomedir`, with UUID-derived home paths by
-default. The `name` and `spn` alternatives deliberately require rename handling.
-The daemon itself does not create user-controlled filesystem paths as root.
+fallback and administration access. The session module acts only after the same
+PAM transaction passed DGP account authorization, so local-account branches do
+not create directory homes. The tasks daemon rechecks the account through unixd
+before filesystem work. A missing tasks service fails directory session opening.
+Homes use UUID backing paths by default. The `name` and `spn` backing alternatives
+deliberately require rename handling.
 
 ```sh
 dgp-unixd status
@@ -69,7 +72,7 @@ expiry and allowed-group rules are still evaluated on every offline login.
 
 The default cache refresh is five minutes and offline ceiling one day (configurable
 up to seven days). Remote revocation cannot reach a disconnected host; use a short
-ceiling or zero when offline login is unsuitable. Bind-mount home aliases and non-Linux adapters remain explicit
+ceiling or zero when offline login is unsuitable. Non-Linux adapters remain
 follow-up work. Current integration tests use real glibc `getent`, `id` and
 `pamtester` inside the Debian/Python 3.15 test container.
 
@@ -149,3 +152,64 @@ Container tests use two independent software TPMs and cover cross-device rejecti
 PIN/corruption failures, TPM restart, real offline login, preservation of another
 application's TPM objects, and concurrent software-cache initialization. No host
 TPM device is exposed to the tests.
+
+
+## Privileged home tasks
+
+The required tasks service owns a separate mode-0600 socket. Only root peers may
+request work. PAM sends an account name, and the tasks service obtains the live
+(or still-valid offline) identity and login decision from unixd. Callers cannot
+supply an owner ID or filesystem path. `dgp-unixd status` reports tasks health and
+returns failure if the provider or tasks service is offline.
+
+`home_attr = "uuid"` preserves the backing directory through account renames.
+`home_alias = "name"` or `"spn"` presents a friendly path in NSS and creates a
+root-owned symlink to that backing directory. `"none"` is the default. The next
+successful login after a rename removes only an unchanged symlink recorded for
+that identity; unrelated aliases and conflicting targets are never overwritten.
+
+For networked or separately stored homes, use:
+
+```toml
+home_prefix = "/u"
+home_attr = "uuid"
+home_alias = "name"
+home_strategy = "bind"
+home_mount_prefix = "/home"
+```
+
+This creates `/u/UUID` and bind-mounts it at `/home/NAME`. Repeated login recognizes
+the existing mount. Targets must be empty root-owned directories, or the exact
+already-mounted backing directory. Existing data, symlinks and other owners are
+rejected. Old bind mounts after a rename remain until an administrator unmounts
+them, preserving active login sessions; they are never reassigned to another user.
+The tasks systemd unit deliberately shares the host mount namespace. Adding
+`ProtectSystem`, `ProtectHome`, `PrivateTmp` or `PrivateMounts` would hide those
+mounts from host login sessions and is incompatible with bind mode.
+
+All prefix ancestors must be root-owned real directories without group/other
+write permission. Use a real path if a distribution symlinks `/home` elsewhere.
+The service opens each component without following symlinks, validates ownership
+of existing homes, and never recursively chowns or copies into an existing home.
+New homes are mode 0700 with the directory account's shared UID/GID. With
+`use_etc_skel = true` (default), it copies trusted `/etc/skel` before handing
+ownership to the user. Regular files, directories and preserved symlinks are
+supported; special files, writable/unowned templates, more than 10,000 entries,
+32 nested levels or 64 MiB are rejected. `skel_path` can select another trusted
+template. Failure leaves existing user data untouched; if a system labeling or
+ownership failure interrupts final publication, inspect/remove the incomplete
+root-owned home before retrying.
+
+`selinux = true` is automatic when the kernel exposes SELinux. New home content
+is restored to its final-path policy labels before ownership changes; existing
+homes receive only a root-directory relabel, without traversing user content.
+Install the distribution's `restorecon` tool and configure file-context rules
+for nonstandard prefixes. On systems without SELinux the option has no effect.
+The container suite exercises this inactive path; actual enforced SELinux labels
+require an SELinux-enabled host.
+
+Real `pamtester` sessions cover creation, skeleton ownership, stable UUID homes,
+friendly aliases, renames, repeated login, revocation and failure when tasks are
+absent. A separate disposable test container grants only the additional mount
+capability and AppArmor exception needed to exercise real bind mounts. It mounts
+no host homes and has no Docker socket.

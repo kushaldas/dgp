@@ -98,10 +98,13 @@ def test_ssh_validation_owner_and_expiry(api, anonymous, person, person_data, ow
 
 
 @pytest.fixture
-def host(api, person, base_url, tmp_path):
+def host(api, person, base_url, tmp_path, db):
+    # Host integration tests need distinct IDs, not random 24-bit derivation.
+    # A test-only sequence also spans the separate bind-mount test process.
+    db.execute('CREATE SEQUENCE IF NOT EXISTS dgp_test_host_number START 600000')
     group = create_group(api)
-    posix(api, group)
-    posix(api, person)
+    posix(api, group, gidnumber=db.execute("SELECT nextval('dgp_test_host_number')").fetchone()[0])
+    posix(api, person, gidnumber=db.execute("SELECT nextval('dgp_test_host_number')").fetchone()[0])
     assert replace_members(api, group, [person['uuid']]).status == 200
     assert api.put(f"/api/v1/entries/{person['uuid']}/unix-password", data={'password': PASSWORD}).status == 204
     config = {'uri': base_url, 'ca_path': '/run/dgp/ca.crt', 'cache_path': str(tmp_path / 'cache'), 'cache_timeout': 0, 'offline_timeout': 300, 'provider': {'pam_allowed_login_groups': [group['name']]}}

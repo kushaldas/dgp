@@ -121,6 +121,17 @@ services:
       app:
         condition: service_healthy
 
+  home-tests:
+    # Only this disposable acceptance client can exercise real bind mounts.
+    # It mounts no host home directories and never exposes a Docker socket.
+    extends:
+      service: tests
+    image: dgp-home-tests:dev
+    cap_add: [SYS_ADMIN]
+    security_opt: [apparmor=unconfined]
+    environment:
+      DGP_TEST_HOME_MOUNT: "1"
+
 volumes:
   secrets:
   postgres:

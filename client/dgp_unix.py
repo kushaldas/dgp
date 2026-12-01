@@ -26,6 +26,7 @@ from urllib.parse import quote, urlsplit
 
 from dgp_client import ApiError, Client
 from dgp_unix_key import cache_key
+from dgp_unix_home import layout
 
 MAX_MESSAGE = 512 * 1024
 
@@ -267,11 +268,7 @@ class Provider:
         if kind == 'accounts':
             value['valid'] = valid(value)
             value['display_name'] = value['display_name'].replace(':', ' ')
-            home_attr = self.config.get('home_attr', 'uuid')
-            if home_attr not in ('uuid', 'name', 'spn'):
-                raise ApiError('Invalid home_attr configuration.')
-            suffix = raw_name + '@' + self.host if home_attr == 'spn' else raw_name if home_attr == 'name' else value['uuid']
-            value['home'] = str(Path(self.config.get('home_prefix', '/home')) / suffix)
+            value['home'] = layout(self.config, value)['home']
             value['shell'] = value.get('shell') or self.config.get('default_shell', '/bin/sh')
             memberships = []
             for group in value.get('groups', []):
@@ -390,7 +387,11 @@ class Provider:
                 online = self.client.request('GET', '/status') is True
             except ApiError:
                 online = False
-            return {'local': 'online', 'provider': 'online' if online else 'offline', 'cache_backend': self.cache.backend}
+            try:
+                tasks = request_socket(self.config.get('tasks_socket_path', '/run/dgp/unixd-tasks.sock'), {'command': 'status'})['tasks']
+            except (OSError, ApiError):
+                tasks = 'offline'
+            return {'local': 'online', 'provider': 'online' if online else 'offline', 'cache_backend': self.cache.backend, 'tasks': tasks}
         if command == 'enumerate':
             return self.enumerate(request['kind'], int(request['index']))
         if command == 'lookup':
@@ -398,6 +399,13 @@ class Provider:
         if command == 'ssh':
             account = self.lookup('accounts', str(request['name']))
             return [key['public_key'] for key in account.get('ssh_publickeys', [])] if self.allowed(account) else []
+        if command == 'session-account' and uid == 0:
+            account = self.lookup('accounts', str(request['name']), fresh=True)
+            if not self.allowed(account): raise ApiError('Host login is not permitted.', 403)
+            return account
+        if command == 'open-session' and uid == 0:
+            return request_socket(self.config.get('tasks_socket_path', '/run/dgp/unixd-tasks.sock'),
+                                  {'command': 'prepare', 'name': str(request['name'])})
         if command in ('authenticate', 'authorize') and uid == 0:
             if command == 'authorize':
                 return self.allowed(self.lookup('accounts', str(request['name']), fresh=True))
@@ -465,7 +473,8 @@ def main():
         print('Local system: ' + value['local'])
         print('Directory provider: ' + value['provider'])
         print('Cache protection: ' + value.get('cache_backend', 'unknown'))
-        return 0 if value['provider'] == 'online' else 1
+        print('Privileged tasks: ' + value.get('tasks', 'offline'))
+        return 0 if value['provider'] == 'online' and value.get('tasks') == 'online' else 1
     Path(path).parent.mkdir(mode=0o755, parents=True, exist_ok=True)
     if Path(path).exists():
         # Never unlink a live daemon or replace an arbitrary filesystem object.

@@ -6,6 +6,9 @@
 #include <security/pam_ext.h>
 #include "protocol.h"
 
+/* Only successful account authorization enables the privileged session task. */
+static char directory_account;
+
 static int authorize(pam_handle_t *handle, const char *command, const char *password) {
     const char *name = NULL;
     if (pam_get_user(handle, &name, NULL) != PAM_SUCCESS || !name) return PAM_USER_UNKNOWN;
@@ -29,11 +32,18 @@ PAM_EXTERN int pam_sm_setcred(pam_handle_t *handle, int flags, int argc, const c
     (void)handle; (void)flags; (void)argc; (void)argv; return PAM_SUCCESS;
 }
 PAM_EXTERN int pam_sm_acct_mgmt(pam_handle_t *handle, int flags, int argc, const char **argv) {
-    (void)flags; (void)argc; (void)argv; return authorize(handle, "authorize", NULL);
+    (void)flags; (void)argc; (void)argv;
+    int result = authorize(handle, "authorize", NULL);
+    if (pam_set_data(handle, "dgp-directory-account", result == PAM_SUCCESS ? &directory_account : NULL, NULL) != PAM_SUCCESS)
+        return PAM_SYSTEM_ERR;
+    return result;
 }
-/* Home creation is supplied by the distribution's pam_mkhomedir session module. */
+/* Local-account PAM branches do not acquire a directory-account marker. */
 PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags, int argc, const char **argv) {
-    (void)handle; (void)flags; (void)argc; (void)argv; return PAM_SUCCESS;
+    (void)flags; (void)argc; (void)argv;
+    const void *authorized = NULL;
+    if (pam_get_data(handle, "dgp-directory-account", &authorized) != PAM_SUCCESS || !authorized) return PAM_IGNORE;
+    return authorize(handle, "open-session", NULL);
 }
 PAM_EXTERN int pam_sm_close_session(pam_handle_t *handle, int flags, int argc, const char **argv) {
     (void)handle; (void)flags; (void)argc; (void)argv; return PAM_SUCCESS;

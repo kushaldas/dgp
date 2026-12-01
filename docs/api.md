@@ -966,3 +966,15 @@ blob is exposed over the socket or HTTP. Cache initialization reads `hsm_type`,
 An existing backend is immutable until an explicit cache reset. TPM failure and
 missing/corrupt key files fail startup before serving cached identities. HTTP Unix
 lookup, authorization and offline-age contracts are unchanged.
+
+
+### Privileged Unix session preparation
+
+The root-only local `session-account` command returns a freshly authorized,
+nonlocal Unix account. `open-session` asks the separate tasks service to prepare
+that account's configured home. The tasks socket accepts root peers only and
+supports `status` and `prepare` with an account name; it obtains identity and
+permission from unixd itself. No socket request may choose an owner ID or path.
+The public unixd `status` result now also includes `tasks: "online" | "offline"`.
+NSS home paths reflect the configured alias/mount layout; HTTP Unix identities
+remain canonical and the server's default UUID home suggestion is unchanged.

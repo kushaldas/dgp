@@ -27,3 +27,4 @@
 | [0023](0023-structured-policy-cli.md) | Structured policy, domain and schema CLI commands | Accepted |
 | [0024](0024-unix-names-and-local-groups.md) | Unix name presentation and explicit local-group membership | Accepted |
 | [0025](0025-tpm-cache-keys.md) | Immutable software or TPM-bound Unix cache keys | Accepted |
+| [0026](0026-privileged-home-tasks.md) | Authorized host home preparation through a separate root service | Accepted |

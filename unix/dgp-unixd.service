@@ -1,6 +1,7 @@
 [Unit]
 Description=DGP Unix directory cache
-After=network.target
+Requires=dgp-unixd-tasks.service
+After=network.target dgp-unixd-tasks.service
 
 [Service]
 ExecStart=/usr/local/bin/dgp-unixd --config /etc/dgp/unixd.toml serve

@@ -27,12 +27,13 @@ cleanup() {
 trap cleanup EXIT INT TERM
 docker compose build init
 docker compose --profile test run --rm --no-deps checks
-docker compose build app tests
+docker compose build app tests home-tests
 docker compose up -d --wait app
 # Precreate only the collector's output file with its container UID.
 docker compose --profile test run --rm --no-deps --entrypoint sh tests -c 'touch /data/migrations.d/otel-traces.jsonl && chown 10001:10001 /data/migrations.d/otel-traces.jsonl'
 docker compose --profile test up -d telemetry
 docker compose --profile test run --rm tests
+docker compose --profile test run --rm home-tests
 # Docker preserves the application's distinct stdout/stderr streams here.
 docker logs "$(docker compose ps -q app)" > "$DGP_ENTRY_MIGRATIONS/auth-audit.jsonl" 2> "$DGP_ENTRY_MIGRATIONS/server.log"
 docker compose --profile test run --rm -e DGP_TEST_MONITORING_LOGS=1 tests

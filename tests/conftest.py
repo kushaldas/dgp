@@ -1,11 +1,15 @@
 """Fixtures use the Compose service and real PostgreSQL, never a host process."""
 
 import os
+import sys
 from pathlib import Path
 from uuid import uuid4
 
 import psycopg
 import pytest
+
+# Every test module can run on its own, without another module changing sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "client"))
 
 
 @pytest.fixture(scope="session")

@@ -1,0 +1,21 @@
+[Unit]
+Description=DGP privileged home directory tasks
+Before=dgp-unixd.service
+
+[Service]
+ExecStart=/usr/local/bin/dgp-unixd-tasks --config /etc/dgp/unixd.toml
+User=root
+RuntimeDirectory=dgp
+StateDirectory=dgp-unixd-tasks
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_SYS_ADMIN CAP_MAC_ADMIN
+# Bind mounts must be visible to host login sessions. Do not isolate mounts with
+# ProtectSystem, ProtectHome, PrivateTmp or PrivateMounts on this tasks service.
+PrivateMounts=no
+
+[Install]
+WantedBy=multi-user.target
