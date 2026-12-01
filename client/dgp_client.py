@@ -40,7 +40,7 @@ class Client:
         )
 
     def request(self, method, path, data=None, edit_token=None):
-        """Send bounded JSON to this origin, retaining challenge/session cookies."""
+        """Send JSON or an explicit binary upload to this origin, retaining cookies."""
         if not path.startswith('/') or path.startswith('//') or '\\' in path:
             raise ApiError('API paths must be relative to the configured server.')
         headers = {'Accept': 'application/json', 'Content-Type': 'application/json'}
@@ -48,7 +48,11 @@ class Client:
             headers['Authorization'] = 'Bearer ' + self.token
         if edit_token:
             headers['X-DGP-Credential-Update'] = edit_token
-        payload = json.dumps(data).encode() if data is not None else None
+        if isinstance(data, bytes):
+            headers['Content-Type'] = 'application/octet-stream'
+            payload = data
+        else:
+            payload = json.dumps(data).encode() if data is not None else None
         request = urllib.request.Request(self.uri + path, data=payload, headers=headers, method=method)
         try:
             with self.opener.open(request, timeout=self.timeout) as response:

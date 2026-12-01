@@ -27,3 +27,4 @@ pub mod system;
 pub mod unix;
 
 pub mod mail;
+pub mod oidc;

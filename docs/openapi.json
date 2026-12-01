@@ -4509,10 +4509,935 @@
           }
         }
       }
+    },
+    "/api/v1/system/oauth2": {
+      "get": {
+        "summary": "List application registrations",
+        "operationId": "get__api_v1_system_oauth2",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ]
+      },
+      "post": {
+        "summary": "Create an isolated OIDC application",
+        "operationId": "post__api_v1_system_oauth2",
+        "responses": {
+          "201": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "config": {
+                    "$ref": "#/components/schemas/OAuthConfig"
+                  }
+                },
+                "required": [
+                  "name",
+                  "config"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/system/oauth2/{name}": {
+      "get": {
+        "summary": "Inspect application configuration and key metadata",
+        "operationId": "get__api_v1_system_oauth2_name",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "put": {
+        "summary": "Replace application configuration",
+        "operationId": "put__api_v1_system_oauth2_name",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "revision": {
+                    "type": "integer"
+                  },
+                  "config": {
+                    "$ref": "#/components/schemas/OAuthConfig"
+                  }
+                },
+                "required": [
+                  "revision",
+                  "config"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete an application and invalidate its grants",
+        "operationId": "delete__api_v1_system_oauth2_name",
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/system/oauth2/{name}/secret": {
+      "get": {
+        "summary": "Retrieve confidential client secret with write privilege",
+        "operationId": "get__api_v1_system_oauth2_name_secret",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "summary": "Rotate confidential client secret",
+        "operationId": "post__api_v1_system_oauth2_name_secret",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/system/oauth2/{name}/keys": {
+      "post": {
+        "summary": "Schedule per-application key rotation",
+        "operationId": "post__api_v1_system_oauth2_name_keys",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "activate_at": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date-time"
+                  }
+                },
+                "required": []
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/system/oauth2/{name}/keys/{key}": {
+      "delete": {
+        "summary": "Revoke one signing or encryption key",
+        "operationId": "delete__api_v1_system_oauth2_name_keys_key",
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/system/oauth2/{name}/image": {
+      "put": {
+        "summary": "Replace a validated application icon",
+        "operationId": "put__api_v1_system_oauth2_name_image",
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Remove application icon",
+        "operationId": "delete__api_v1_system_oauth2_name_image",
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/applications": {
+      "get": {
+        "summary": "List currently authorized application launch links",
+        "operationId": "get__api_v1_applications",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "applications"
+        ]
+      }
+    },
+    "/oauth2/authorise": {
+      "get": {
+        "summary": "Validate authorization and start login or consent",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Protocol response"
+          },
+          "400": {
+            "description": "OAuth protocol error"
+          },
+          "401": {
+            "description": "Client or session authentication required"
+          },
+          "503": {
+            "description": "Provider unavailable"
+          }
+        }
+      }
+    },
+    "/oauth2/resume": {
+      "post": {
+        "summary": "Resume after a fresh browser-bound login",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Protocol response"
+          },
+          "400": {
+            "description": "OAuth protocol error"
+          },
+          "401": {
+            "description": "Client or session authentication required"
+          },
+          "503": {
+            "description": "Provider unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "flow": {
+                    "type": "string"
+                  },
+                  "approve": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "flow"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth2/consent": {
+      "post": {
+        "summary": "Approve or decline session-bound application consent",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Protocol response"
+          },
+          "400": {
+            "description": "OAuth protocol error"
+          },
+          "401": {
+            "description": "Client or session authentication required"
+          },
+          "503": {
+            "description": "Provider unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "flow": {
+                    "type": "string"
+                  },
+                  "approve": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "flow"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth2/token": {
+      "post": {
+        "summary": "Exchange a code or rotate a refresh token",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Protocol response"
+          },
+          "400": {
+            "description": "OAuth protocol error"
+          },
+          "401": {
+            "description": "Client or session authentication required"
+          },
+          "503": {
+            "description": "Provider unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth2/token/introspect": {
+      "post": {
+        "summary": "Inspect a token with confidential client authentication",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Protocol response"
+          },
+          "400": {
+            "description": "OAuth protocol error"
+          },
+          "401": {
+            "description": "Client or session authentication required"
+          },
+          "503": {
+            "description": "Provider unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth2/token/revoke": {
+      "post": {
+        "summary": "Revoke an owning-client token family",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Protocol response"
+          },
+          "400": {
+            "description": "OAuth protocol error"
+          },
+          "401": {
+            "description": "Client or session authentication required"
+          },
+          "503": {
+            "description": "Provider unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth2/openid/{name}/.well-known/openid-configuration": {
+      "get": {
+        "summary": "Discover per-client OpenID provider",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Protocol response"
+          },
+          "400": {
+            "description": "OAuth protocol error"
+          },
+          "401": {
+            "description": "Client or session authentication required"
+          },
+          "503": {
+            "description": "Provider unavailable"
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/oauth2/openid/{name}/.well-known/oauth-authorization-server": {
+      "get": {
+        "summary": "Discover per-client OAuth metadata",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Protocol response"
+          },
+          "400": {
+            "description": "OAuth protocol error"
+          },
+          "401": {
+            "description": "Client or session authentication required"
+          },
+          "503": {
+            "description": "Provider unavailable"
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/oauth2/openid/{name}/.well-known/webfinger": {
+      "get": {
+        "summary": "Discover the explicitly selected issuer",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Protocol response"
+          },
+          "400": {
+            "description": "OAuth protocol error"
+          },
+          "401": {
+            "description": "Client or session authentication required"
+          },
+          "503": {
+            "description": "Provider unavailable"
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/oauth2/openid/{name}/public_key.jwk": {
+      "get": {
+        "summary": "Fetch unrevoked public signing keys",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Protocol response"
+          },
+          "400": {
+            "description": "OAuth protocol error"
+          },
+          "401": {
+            "description": "Client or session authentication required"
+          },
+          "503": {
+            "description": "Provider unavailable"
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/oauth2/openid/{name}/userinfo": {
+      "get": {
+        "summary": "Read live, scope-filtered user claims",
+        "security": [
+          {
+            "oauthAccessToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Protocol response"
+          },
+          "400": {
+            "description": "OAuth protocol error"
+          },
+          "401": {
+            "description": "Client or session authentication required"
+          },
+          "503": {
+            "description": "Provider unavailable"
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "summary": "Read live, scope-filtered user claims",
+        "security": [
+          {
+            "oauthAccessToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Protocol response"
+          },
+          "400": {
+            "description": "OAuth protocol error"
+          },
+          "401": {
+            "description": "Client or session authentication required"
+          },
+          "503": {
+            "description": "Provider unavailable"
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
     }
   },
   "components": {
     "securitySchemes": {
+      "oauthAccessToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "OIDC access token, distinct from directory API tokens"
+      },
       "bearer": {
         "type": "http",
         "scheme": "bearer"
@@ -4771,6 +5696,113 @@
         },
         "required": [
           "error"
+        ]
+      },
+      "OAuthConfig": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "landing_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri"
+          },
+          "public": {
+            "type": "boolean",
+            "default": false
+          },
+          "redirect_uris": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          "scope_map": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "uniqueItems": true
+            }
+          },
+          "supplemental_scope_map": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "uniqueItems": true
+            }
+          },
+          "claim_map": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "join": {
+                  "type": "string",
+                  "enum": [
+                    "array",
+                    "csv",
+                    "ssv"
+                  ]
+                },
+                "groups": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "uniqueItems": true
+                  }
+                }
+              },
+              "required": [
+                "groups"
+              ]
+            }
+          },
+          "consent_required": {
+            "type": "boolean",
+            "default": true
+          },
+          "pkce_required": {
+            "type": "boolean",
+            "default": true
+          },
+          "localhost_redirects": {
+            "type": "boolean",
+            "default": false
+          },
+          "short_username": {
+            "type": "boolean",
+            "default": false
+          },
+          "legacy_crypto": {
+            "type": "boolean",
+            "default": false
+          },
+          "refresh_expiry": {
+            "type": "integer",
+            "minimum": 300,
+            "maximum": 2592000,
+            "default": 43200
+          }
+        },
+        "required": [
+          "display_name"
         ]
       }
     }

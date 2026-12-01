@@ -249,6 +249,8 @@ def test_secure_cookies_and_cross_origin_rejection(api, anonymous, enrolled, bas
     assert 'Domain=' not in cookie
     assert anonymous.post('/api/v1/auth/totp', data={'code': enrolled['codes'][-1]}, headers={'Origin': 'https://attacker.invalid'}).status == 403
     login(anonymous, enrolled)
+    session_cookie = next(c for c in anonymous.storage_state()['cookies'] if c['name'] == '__Host-dgp-session')
+    assert session_cookie['sameSite'] == 'Lax' and session_cookie['secure'] and session_cookie['httpOnly']
     assert anonymous.post('/api/v1/auth/logout', headers={'Origin': 'https://attacker.invalid'}).status == 403
     assert anonymous.get('/api/v1/auth/session').status == 200
 

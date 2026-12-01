@@ -108,6 +108,7 @@ fn visible(model: person::Model, access: &crate::auth::Access) -> serde_json::Va
 pub fn configure(routes: &mut web::ServiceConfig) {
     routes
         .configure(crate::schema::configure)
+        .configure(crate::oidc::protocol_routes)
         .route("/status", web::get().to(status))
         .route("/branding", web::get().to(crate::system::branding))
         .route(
@@ -150,6 +151,7 @@ pub fn configure(routes: &mut web::ServiceConfig) {
                 .configure(crate::services::configure)
                 .configure(crate::unix::configure)
                 .configure(crate::mail::configure)
+                .configure(crate::oidc::configure)
                 .configure(crate::system::configure)
                 .configure(crate::branding::configure)
                 .route("/schema", web::get().to(crate::schema::inspect))

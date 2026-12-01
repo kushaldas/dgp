@@ -40,7 +40,11 @@ fn cookie(name: &'static str, value: String, seconds: i64) -> Cookie<'static> {
         .path("/")
         .http_only(true)
         .secure(true)
-        .same_site(SameSite::Strict)
+        .same_site(if name == "__Host-dgp-session" {
+            SameSite::Lax
+        } else {
+            SameSite::Strict
+        })
         .max_age(tunnelbana_runtime::actix_web::cookie::time::Duration::seconds(seconds))
         .finish()
 }

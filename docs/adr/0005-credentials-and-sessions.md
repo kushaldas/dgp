@@ -64,3 +64,7 @@ Primary implementation references: [WebAuthn-rs](https://docs.rs/webauthn-rs/0.6
 [Argon2](https://docs.rs/argon2/0.6.0/argon2/),
 [TOTP replay handling](https://docs.rs/totp-rs/6.0.0/totp_rs/type.TOTP.html),
 and [zxcvbn](https://docs.rs/zxcvbn/latest/zxcvbn/).
+
+ADR 0010 changes only the authenticated session cookie to SameSite=Lax for
+OIDC top-level navigation. Login challenge cookies remain Strict; unsafe
+cookie requests continue to enforce the configured Origin.

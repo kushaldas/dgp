@@ -179,7 +179,70 @@ def parser():
     for operation in ['get','mark-as-sent','resend']:
         queue.add_parser(operation).add_argument('message')
     test_mail = queue.add_parser('send-test-message'); test_mail.add_argument('entry'); test_mail.add_argument('--mail')
+    oauth = schema.add_parser('oauth2').add_subparsers(dest='operation', required=True)
+    oauth.add_parser('list')
+    for operation in ['create', 'create-public']:
+        command = oauth.add_parser(operation); command.add_argument('client'); command.add_argument('display_name'); command.add_argument('landing_url')
+    for operation in ['get', 'delete', 'show-basic-secret', 'reset-basic-secret', 'enable-pkce', 'warning-insecure-client-disable-pkce', 'enable-consent-prompt', 'disable-consent-prompt', 'enable-localhost-redirects', 'prefer-short-username', 'prefer-spn-username', 'warning-enable-legacy-crypto', 'disable-legacy-crypto', 'remove-image']:
+        oauth.add_parser(operation).add_argument('client')
+    for operation in ['set-displayname', 'set-landing-url', 'add-redirect-url', 'delete-redirect-url', 'revoke-cryptographic-key', 'set-image']:
+        command = oauth.add_parser(operation); command.add_argument('client'); command.add_argument('value')
+    for operation in ['set-refresh-token-expiry', 'rotate-cryptographic-keys']:
+        command = oauth.add_parser(operation); command.add_argument('client'); command.add_argument('value', nargs='?')
+    for operation in ['update-scope-map', 'update-sup-scope-map', 'delete-scope-map', 'delete-sup-scope-map']:
+        command = oauth.add_parser(operation); command.add_argument('client'); command.add_argument('group')
+        if operation.startswith('update'): command.add_argument('scopes', nargs='+')
+    for operation in ['update-claim-map', 'delete-claim-map', 'update-claim-map-join']:
+        command = oauth.add_parser(operation); command.add_argument('client'); command.add_argument('claim')
+        if operation == 'update-claim-map-join': command.add_argument('join', choices=['array', 'csv', 'ssv'])
+        else:
+            command.add_argument('group')
+            if operation == 'update-claim-map': command.add_argument('values', nargs='+')
     return root
+
+
+def oauth_command(client, args):
+    """Use revision-checked application updates for all convenience commands."""
+    base = '/api/v1/system/oauth2'
+    operation = args.operation
+    if operation == 'list': return client.request('GET', base)
+    if not args.client or len(args.client) > 64 or any(c not in 'abcdefghijklmnopqrstuvwxyz0123456789_.-' for c in args.client):
+        raise ApiError('Invalid client name.')
+    endpoint = base + '/' + args.client
+    if operation in ('create', 'create-public'):
+        return client.request('POST', base, {'name': args.client, 'config': {'display_name': args.display_name, 'landing_url': args.landing_url, 'public': operation == 'create-public'}})
+    if operation == 'get': return client.request('GET', endpoint)
+    if operation == 'set-image': return client.request('PUT', endpoint + '/image', Path(args.value).read_bytes())
+    if operation == 'remove-image': return client.request('DELETE', endpoint + '/image')
+    if operation == 'show-basic-secret': return client.request('GET', endpoint + '/secret')
+    if operation == 'reset-basic-secret': return client.request('POST', endpoint + '/secret')
+    if operation == 'rotate-cryptographic-keys': return client.request('POST', endpoint + '/keys', {'activate_at': args.value})
+    if operation == 'revoke-cryptographic-key':
+        if '/' in args.value or '?' in args.value or '#' in args.value: raise ApiError('Invalid key ID.')
+        return client.request('DELETE', endpoint + '/keys/' + args.value)
+    current = client.request('GET', endpoint)
+    if operation == 'delete': return client.request('DELETE', endpoint + '?revision=' + str(current['revision']))
+    config = current['config']
+    switches = {'enable-pkce': ('pkce_required', True), 'warning-insecure-client-disable-pkce': ('pkce_required', False), 'enable-consent-prompt': ('consent_required', True), 'disable-consent-prompt': ('consent_required', False), 'enable-localhost-redirects': ('localhost_redirects', True), 'prefer-short-username': ('short_username', True), 'prefer-spn-username': ('short_username', False), 'warning-enable-legacy-crypto': ('legacy_crypto', True), 'disable-legacy-crypto': ('legacy_crypto', False)}
+    if operation in switches:
+        key, value = switches[operation]; config[key] = value
+    elif operation in ('set-displayname', 'set-landing-url'):
+        config['display_name' if operation == 'set-displayname' else 'landing_url'] = args.value
+    elif operation == 'set-refresh-token-expiry': config['refresh_expiry'] = int(args.value) if args.value else 43200
+    elif operation in ('add-redirect-url', 'delete-redirect-url'):
+        values = set(config['redirect_uris']); values.add(args.value) if operation.startswith('add') else values.discard(args.value); config['redirect_uris'] = sorted(values)
+    elif 'scope-map' in operation:
+        mapping = config['supplemental_scope_map' if 'sup-scope-map' in operation else 'scope_map']; group = resolve(client, 'groups', args.group)['uuid']
+        if operation.startswith('delete'): mapping.pop(group, None)
+        else: mapping[group] = args.scopes
+    else:
+        claim = config['claim_map'].setdefault(args.claim, {'join': 'array', 'groups': {}})
+        if operation == 'update-claim-map-join': claim['join'] = args.join
+        else:
+            group = resolve(client, 'groups', args.group)['uuid']
+            if operation == 'delete-claim-map': claim['groups'].pop(group, None)
+            else: claim['groups'][group] = args.values
+    return client.request('PUT', endpoint, {'revision': current['revision'], 'config': config})
 
 
 def main(argv=None):
@@ -236,6 +299,7 @@ def main(argv=None):
         emit(client.request('GET', '/api/v1/auth/session'), args.output); return
     if args.command == 'system':
         if args.action == 'download-schema': result = client.request('GET','/openapi.json')
+        elif args.action == 'oauth2': result = oauth_command(client, args)
         elif args.action == 'mail':
             current = client.request('GET','/api/v1/system/mail')
             result = current if args.operation == 'show' else client.request('PUT','/api/v1/system/mail',{'revision':current['revision'],'enabled':args.enabled,'allow_account_recovery':args.recovery,'allow_signup':args.signup})

@@ -317,3 +317,64 @@ protected API token file. `smtps://` verifies TLS before connecting to SMTP;
 contents. There is no plaintext fallback. Run one worker; leases also support
 recovery from a crashed worker. `deploy/mail-sender.Dockerfile` packages the worker
 without embedding configuration or credentials.
+
+## OpenID Connect
+
+`GET/POST /api/v1/system/oauth2` lists/creates applications. Creation accepts
+`{name, config}`; `GET/PUT/DELETE /api/v1/system/oauth2/{name}` inspects, replaces
+or deletes a registration. Replacement accepts `{revision, config}` and deletion
+requires `?revision=N`. Names and client types are immutable. Management requires
+`idm_oauth2_admins`, with a live write window for changes and secret retrieval.
+`GET/POST .../{name}/secret` retrieves/rotates a confidential client's secret.
+`POST .../{name}/keys` accepts optional `activate_at`; `DELETE .../keys/{id}`
+revokes a `UUID:sig` or `UUID:enc` key. Registration responses contain public
+configuration and key metadata, never client secrets or private keys.
+
+Configuration fields are `display_name`, HTTPS `landing_url`, `public`, exact
+`redirect_uris`, `scope_map`, `supplemental_scope_map`, `claim_map`,
+`consent_required`, `pkce_required`, `localhost_redirects`, `short_username`,
+`legacy_crypto` and `refresh_expiry` (300..2592000 seconds, default 43200).
+Scope maps use group UUID keys and arrays of scope strings. Claim maps use claim
+names and `{join: "array"|"csv"|"ssv", groups: {group_uuid: [values]}}`.
+Public clients cannot disable consent or PKCE. HTTP loopbacks require both a
+public registration and `localhost_redirects`. Redirect matching is always exact.
+
+Discovery is `/oauth2/openid/{name}/.well-known/openid-configuration`; OAuth
+metadata uses `/.well-known/oauth-authorization-server` at the same base. Each
+application has a separate issuer `/oauth2/openid/{name}` and public JWKS at
+`/public_key.jwk`. UserInfo is `/userinfo` under that issuer, with an access
+Bearer token. The authorization endpoint `/ui/oauth2` uses the ordinary OAuth
+query parameters and the portal's login/consent screens.
+
+The portal calls `GET /oauth2/authorise`, receiving either `redirect_uri`, a
+`login_required` ticket, or a `consent_required` ticket with application/scopes.
+`POST /oauth2/resume` accepts `{flow}` after a fresh login; `POST /oauth2/consent`
+accepts `{flow, approve}`. Both tickets expire after five minutes and are
+single-use. The former additionally requires its original browser cookie; the
+latter requires the exact named session. Decline redirects with `access_denied`.
+
+`POST /oauth2/token` consumes form-encoded authorization-code or refresh grants.
+Confidential clients authenticate with HTTP Basic; public clients send client_id
+and use S256 PKCE. Codes/access/ID tokens last five minutes; refresh grants never
+outlive their original directory session or configured lifetime. Refresh tokens
+are single-use. `POST /oauth2/token/introspect` takes form `token` and confidential
+Basic authentication. `POST /oauth2/token/revoke` authenticates the owning client
+and retires the artifact's entire grant family. Invalid/unknown foreign tokens
+return inactive/no-op without disclosing ownership. Application deletion,
+credential/session revocation and membership changes take effect immediately.
+
+`GET /api/v1/applications` lists currently authorized application launch links.
+The CLI provides `system oauth2` registration, redirects, scope maps, claims,
+secrets, compatibility switches and key management commands. Standard identity
+claims only include attributes DGP actually stores; `email_verified` is false
+until a durable per-address verification record exists.
+
+`PUT/DELETE /api/v1/system/oauth2/{name}/image` uploads/removes an application
+icon using the same inert image validation as domain branding. Public artwork is
+served at `/oauth2/openid/{name}/image`; deleted clients have no public route.
+`dgpctl system oauth2 set-image CLIENT FILE` uploads a local image.
+
+Public token exchanges permit CORS only from the registered client's redirect
+origins, without cookie credentials. Preflight recognizes configured public
+origins only. Token and ID-token expiry also shrink when the source session or
+account deadline becomes shorter than five minutes.

@@ -16,7 +16,33 @@ impl MigratorTrait for Migrator {
             Box::new(m20261201_000005_system::Migration),
             Box::new(m20261201_000006_unix::Migration),
             Box::new(m20261201_000007_mail::Migration),
+            Box::new(m20261201_000008_oidc::Migration),
         ]
+    }
+}
+
+/// Per-application cryptography and durable OAuth authorization state.
+mod m20261201_000008_oidc {
+    use super::*;
+    /// Register the OIDC schema after mail workflows.
+    pub struct Migration;
+    impl MigrationName for Migration {
+        fn name(&self) -> &str {
+            "m20261201_000008_oidc"
+        }
+    }
+    #[async_trait::async_trait]
+    impl MigrationTrait for Migration {
+        async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+            manager
+                .get_connection()
+                .execute_unprepared(include_str!("../migrations/0008_oidc.sql"))
+                .await?;
+            Ok(())
+        }
+        async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+            Err(DbErr::Custom("OIDC migrations are irreversible".into()))
+        }
     }
 }
 

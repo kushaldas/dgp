@@ -17,7 +17,7 @@ const action = fn => async event => {
   try { await fn(event); } catch (error) { if (event?.currentTarget?.id === 'login-form') { loginStep = 'name'; $('username').disabled = false; $('otp-step').hidden = true; $('password-step').hidden = true; $('login-password').value = ''; $('login-code').value = ''; $('login-submit').textContent = 'Continue'; } $('error').textContent = error.message; $('error').hidden = false; }
   finally { if (button) button.disabled = false; }
 };
-function show(name) { for (const id of ['signin', 'account', 'reset', 'editor', 'recovery', 'signup']) $(id).hidden = id !== name; }
+function show(name) { for (const id of ['signin', 'account', 'reset', 'editor', 'recovery', 'signup', 'oauth-consent']) $(id).hidden = id !== name; }
 function row(title, detail, buttonText, callback) {
   const wrapper = document.createElement('div'); wrapper.className = 'row';
   const text = document.createElement('div'), label = document.createElement('strong'), sub = document.createElement('small');
@@ -42,6 +42,7 @@ async function authenticatePasskey(challenge) {
 }
 async function signedIn() {
   session = await api('/auth/session');
+  if (oauthFlow) { await processOAuth(await oauthRequest('/resume', {flow:oauthFlow})); return; }
   history.replaceState(null, '', '/ui');
   if (!session.person) throw new Error('Use a named account to access the portal.');
   profile = await api('/persons/' + session.person);
@@ -55,9 +56,12 @@ async function signedIn() {
 }
 async function view(name) {
   show('account');
-  for (const section of ['profile', 'credentials', 'sessions']) $(section + '-view').hidden = section !== name;
+  for (const section of ['profile', 'credentials', 'sessions', 'applications']) $(section + '-view').hidden = section !== name;
   $('account-title').textContent = name[0].toUpperCase() + name.slice(1);
-  if (name === 'profile') {
+  if (name === 'applications') {
+    const apps = await api('/applications'); $('application-list').replaceChildren();
+    for (const app of apps) { const item = row(app.display_name, app.name); const link = document.createElement('a'); link.href = app.url; link.textContent = 'Open application'; item.append(link); $('application-list').append(item); }
+  } else if (name === 'profile') {
     $('profile-name').value = profile.name; $('display-name').value = profile.display_name; $('legal-name').value = profile.legal_name || ''; $('mail').value = (profile.mail || []).join('\n');
     const names = session.roles.includes('idm_people_self_name_write') || session.roles.includes('idm_people_admins');
     const mail = session.roles.includes('idm_people_self_mail_write') || session.roles.includes('idm_people_admins');
@@ -135,12 +139,32 @@ async function openEnrollmentLink() {
     await editor(result.token);
   } finally { enrollmentBusy = false; }
 }
+// Authorization state stays in memory; the server binds login tickets to an
+// HttpOnly cookie and consent tickets to the exact authenticated session.
+let oauthFlow = null, consentFlow = null;
+async function oauthRequest(path, body) {
+  const response = await fetch('/oauth2' + path, {method:body ? 'POST' : 'GET', headers:body ? {'Content-Type':'application/json'} : {}, body:body ? JSON.stringify(body) : undefined, credentials:'same-origin', cache:'no-store'});
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error_description || result.error || 'Application access failed.');
+  return result;
+}
+async function processOAuth(result) {
+  if (result.redirect_uri) { location.assign(result.redirect_uri); return; }
+  if (result.login_required) { oauthFlow=result.flow; show('signin'); inform('Sign in to continue to the application.'); return; }
+  if (result.consent_required) {
+    oauthFlow=null; consentFlow=result.flow; show('oauth-consent');
+    $('oauth-application').textContent=result.application; $('oauth-scopes').replaceChildren(...result.scopes.map(scope => { const item=document.createElement('li'); item.textContent=scope; return item; }));
+  }
+}
+$('oauth-approve').onclick=action(async()=>processOAuth(await oauthRequest('/consent',{flow:consentFlow,approve:true})));
+$('oauth-deny').onclick=action(async()=>processOAuth(await oauthRequest('/consent',{flow:consentFlow,approve:false})));
 window.addEventListener('hashchange', action(openEnrollmentLink));
 window.addEventListener('beforeunload', event => { if (dirty) { event.preventDefault(); event.returnValue = ''; } });
 (async () => {
   try { const response = await fetch('/branding', {cache:'no-store'}); if (response.ok) { const brand = await response.json(); document.querySelector('.brand').textContent = brand.display_name; document.title = brand.display_name + ' | Identity directory'; if (brand.has_image) { $('brand-image').src = '/branding/image'; $('brand-image').hidden = false; } } } catch { /* Sign-in remains available if presentation settings cannot be fetched. */ }
   try { const features = await api('/auth/features'); $('recovery-link').hidden = !features.recovery; $('signup-link').hidden = !features.signup; } catch { /* Public forms remain optional. */ }
-  if (location.pathname.startsWith('/ui/recovery')) { show('recovery'); }
+  if (location.pathname === '/ui/oauth2') { await action(async()=>processOAuth(await oauthRequest('/authorise'+location.search)))(); }
+  else if (location.pathname.startsWith('/ui/recovery')) { show('recovery'); }
   else if (location.pathname.startsWith('/ui/signup') || location.pathname.startsWith('/ui/reset')) {
     show(location.pathname.startsWith('/ui/signup') ? 'signup' : 'reset');
     await action(openEnrollmentLink)();

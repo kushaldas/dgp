@@ -8,7 +8,8 @@ use url::Url;
 
 /// Require HTTPS, secure cookies, and an origin without path or credentials.
 ///
-/// Protocol plugins remain disabled until DGP has a real authentication adapter.
+/// Tunnelbana proxy plugins stay disabled: DGP binds its directory-aware protocols
+/// directly, with live authorization and persistent protocol state.
 pub fn validate_transport(config: &ProxyConfig) -> anyhow::Result<()> {
     let origin = Url::parse(&config.base_url)?;
     anyhow::ensure!(

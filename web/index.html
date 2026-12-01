@@ -10,7 +10,7 @@
   <script src="/ui/app.js" defer></script>
 </head>
 <body>
-  <header class="top"><img id="brand-image" alt="" hidden><a class="brand" href="/ui">DGP</a><span>Identity directory</span><nav id="navigation" aria-label="Account" hidden><button data-view="profile">Profile</button><button data-view="credentials">Credentials</button><button data-view="sessions">Sessions</button><button id="logout">Sign out</button></nav></header>
+  <header class="top"><img id="brand-image" alt="" hidden><a class="brand" href="/ui">DGP</a><span>Identity directory</span><nav id="navigation" aria-label="Account" hidden><button data-view="applications">Applications</button><button data-view="profile">Profile</button><button data-view="credentials">Credentials</button><button data-view="sessions">Sessions</button><button id="logout">Sign out</button></nav></header>
   <main>
     <div id="notice" role="status" aria-live="polite"></div>
     <div id="error" role="alert" hidden></div>
@@ -30,6 +30,7 @@
     </section>
     <section id="account" hidden>
       <div class="page-heading"><div><p class="eyebrow">YOUR ACCOUNT</p><h1 id="account-title">Profile</h1></div><div><span id="privilege">Read-only session</span> <button id="elevate">Enable changes</button></div></div>
+      <section id="applications-view" hidden><p>Applications available to your account.</p><div id="application-list"></div></section>
       <section id="profile-view"><form id="profile-form" class="narrow">
         <label for="profile-name">Account name</label><input id="profile-name" required maxlength="64">
         <label for="display-name">Display name</label><input id="display-name" required maxlength="256">
@@ -39,6 +40,11 @@
       </form></section>
       <section id="credentials-view" hidden><p>Keep a spare passkey and store recovery codes somewhere safe.</p><div id="credential-list"></div><button id="edit-credentials" class="primary">Manage credentials</button></section>
       <section id="sessions-view" hidden><p>Review the sessions connected to your account.</p><div id="session-list"></div></section>
+    </section>
+    <section id="oauth-consent" class="narrow" hidden>
+      <p class="eyebrow">APPLICATION ACCESS</p><h1>Connect to <span id="oauth-application"></span></h1>
+      <p>This application requests access to:</p><ul id="oauth-scopes"></ul>
+      <div class="actions"><button id="oauth-approve" class="primary">Allow access</button><button id="oauth-deny">Decline</button></div>
     </section>
     <section id="recovery" class="narrow" hidden>
       <p class="eyebrow">ACCOUNT ACCESS</p><h1>Recover your account</h1><p>Enter an email address already on your account. If recovery is available, we will email a link to enroll credentials.</p>

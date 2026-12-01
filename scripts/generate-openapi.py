@@ -22,7 +22,7 @@ def route(path, method, summary, body=None, public=False, edit=False, revision=F
  if edit: op['security']=[{'credentialUpdate':[]}]
  params=[]
  for part in path.split('/'):
-  if part.startswith('{'): params.append({'name':part[1:-1],'in':'path','required':True,'schema':text if part in ('{entry}','{label}') else uuid})
+  if part.startswith('{'): params.append({'name':part[1:-1],'in':'path','required':True,'schema':text if part in ('{entry}','{label}','{name}','{key}') else uuid})
  if revision: params.append({'name':'revision','in':'query','required':True,'schema':{'type':'integer','minimum':1}})
  if page: params.extend([{'name':'limit','in':'query','schema':{'type':'integer','minimum':1,'maximum':100,'default':50}},{'name':'after','in':'query','schema':uuid}])
  if params: op['parameters']=params
@@ -116,5 +116,31 @@ route('/auth/features','get','Discover enabled public account forms',public=True
 route('/auth/recovery','post','Request an enumeration-resistant recovery email',obj({'mail':text},['mail']),public=True,status='202')
 route('/auth/signup','post','Request mailbox verification for an optional public account',obj({'name':text,'display_name':text,'mail':text},['name','display_name','mail']),public=True,status='202')
 route('/auth/signup/verify','post','Verify a mailbox and obtain an enrollment capability',obj({'token':{'type':'string','writeOnly':True}},['token']),public=True,status='201')
-doc={'openapi':'3.1.0','info':{'title':'DGP Directory API','version':'0.1.0','description':'Versioned directory API. Sessions start read-only; reauthenticate with the original credential before writes. Personal data is projected according to current roles.'},'servers':[{'url':'/'}],'security':[{'bearer':[]},{'sessionCookie':[]}],'paths':paths,'components':{'securitySchemes':{'bearer':{'type':'http','scheme':'bearer'},'sessionCookie':{'type':'apiKey','in':'cookie','name':'__Host-dgp-session'},'credentialUpdate':{'type':'apiKey','in':'header','name':'X-DGP-Credential-Update'}},'schemas':schemas}}
+scopemap={'type':'object','additionalProperties':{'type':'array','items':text,'uniqueItems':True}}
+schemas['OAuthConfig']=obj({'display_name':text,'landing_url':{'type':['string','null'],'format':'uri'},'public':{'type':'boolean','default':False},'redirect_uris':{'type':'array','maxItems':32,'items':{'type':'string','format':'uri'}},'scope_map':scopemap,'supplemental_scope_map':scopemap,'claim_map':{'type':'object','additionalProperties':obj({'join':{'type':'string','enum':['array','csv','ssv']},'groups':scopemap},['groups'])},'consent_required':{'type':'boolean','default':True},'pkce_required':{'type':'boolean','default':True},'localhost_redirects':{'type':'boolean','default':False},'short_username':{'type':'boolean','default':False},'legacy_crypto':{'type':'boolean','default':False},'refresh_expiry':{'type':'integer','minimum':300,'maximum':2592000,'default':43200}},['display_name'])
+configref={'$ref':'#/components/schemas/OAuthConfig'}
+route('/system/oauth2','get','List application registrations')
+route('/system/oauth2','post','Create an isolated OIDC application',obj({'name':text,'config':configref},['name','config']),status='201')
+route('/system/oauth2/{name}','get','Inspect application configuration and key metadata')
+route('/system/oauth2/{name}','put','Replace application configuration',obj({'revision':{'type':'integer'},'config':configref},['revision','config']))
+route('/system/oauth2/{name}','delete','Delete an application and invalidate its grants',revision=True,status='204')
+route('/system/oauth2/{name}/secret','get','Retrieve confidential client secret with write privilege')
+route('/system/oauth2/{name}/secret','post','Rotate confidential client secret')
+route('/system/oauth2/{name}/keys','post','Schedule per-application key rotation',obj({'activate_at':nullable_date}))
+route('/system/oauth2/{name}/keys/{key}','delete','Revoke one signing or encryption key',status='204')
+route('/system/oauth2/{name}/image','put','Replace a validated application icon',status='204')
+paths['/api/v1/system/oauth2/{name}/image']['put']['requestBody']={'required':True,'content':{'application/octet-stream':{'schema':{'type':'string','format':'binary'}}}}
+route('/system/oauth2/{name}/image','delete','Remove application icon',status='204')
+route('/applications','get','List currently authorized application launch links')
+for endpoint,method,summary in [('/authorise','get','Validate authorization and start login or consent'),('/resume','post','Resume after a fresh browser-bound login'),('/consent','post','Approve or decline session-bound application consent'),('/token','post','Exchange a code or rotate a refresh token'),('/token/introspect','post','Inspect a token with confidential client authentication'),('/token/revoke','post','Revoke an owning-client token family'),('/openid/{name}/.well-known/openid-configuration','get','Discover per-client OpenID provider'),('/openid/{name}/.well-known/oauth-authorization-server','get','Discover per-client OAuth metadata'),('/openid/{name}/.well-known/webfinger','get','Discover the explicitly selected issuer'),('/openid/{name}/public_key.jwk','get','Fetch unrevoked public signing keys'),('/openid/{name}/userinfo','get','Read live, scope-filtered user claims'),('/openid/{name}/userinfo','post','Read live, scope-filtered user claims')]:
+ path='/oauth2'+endpoint
+ operation={'summary':summary,'security':[],'responses':{'200':{'description':'Protocol response'},'400':{'description':'OAuth protocol error'},'401':{'description':'Client or session authentication required'},'503':{'description':'Provider unavailable'}}}
+ if '{name}' in path: operation['parameters']=[{'name':'name','in':'path','required':True,'schema':text}]
+ if endpoint in ['/resume','/consent']:
+  operation['security']=[{'sessionCookie':[]}];operation['requestBody']={'required':True,'content':{'application/json':{'schema':obj({'flow':text,'approve':{'type':'boolean'}},['flow'])}}}
+ if endpoint.startswith('/token'):
+  operation['requestBody']={'required':True,'content':{'application/x-www-form-urlencoded':{'schema':{'type':'object','additionalProperties':text}}}}
+ if endpoint.endswith('/userinfo'): operation['security']=[{'oauthAccessToken':[]}]
+ paths.setdefault(path,{})[method]=operation
+doc={'openapi':'3.1.0','info':{'title':'DGP Directory API','version':'0.1.0','description':'Versioned directory API. Sessions start read-only; reauthenticate with the original credential before writes. Personal data is projected according to current roles.'},'servers':[{'url':'/'}],'security':[{'bearer':[]},{'sessionCookie':[]}],'paths':paths,'components':{'securitySchemes':{'oauthAccessToken':{'type':'http','scheme':'bearer','description':'OIDC access token, distinct from directory API tokens'},'bearer':{'type':'http','scheme':'bearer'},'sessionCookie':{'type':'apiKey','in':'cookie','name':'__Host-dgp-session'},'credentialUpdate':{'type':'apiKey','in':'header','name':'X-DGP-Credential-Update'}},'schemas':schemas}}
 Path('docs/openapi.json').write_text(json.dumps(doc,indent=2)+'\n')

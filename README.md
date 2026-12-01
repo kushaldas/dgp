@@ -26,7 +26,7 @@ of this foundation; the deferred chapters will not be expanded for now.
 Prerequisites: Docker with Compose, and the existing Tunnelbana checkout beside
 this repository. Nothing needs to be installed in host Python or Rust.
 Tunnelbana must provide its reusable `ServerBuilder` library. This milestone uses
-commit `fdbc512dfca5ab25e0be92082954959d71d197d8`; DGP does not modify it. Cargo uses this path
+commit `3aa4e20f962953b2efead8e511db9df3d81914e6`; DGP does not modify it. Cargo uses this path
 explicitly and mirrors its Pythonize patch. Builds verify the recorded upstream
 source hashes in `docs/tunnelbana-source.sha256`. See [ADR 0001](docs/adr/0001-foundation.md).
 
@@ -127,3 +127,8 @@ The Python 3.15 client lives in `client/` (`uv tool install ./client`). Configur
 the portal's session and authorization rules. Service automation can set
 `DGP_API_TOKEN`. Interactive API documentation is available at `/docs`; download
 the versioned specification from `/openapi.json`.
+
+OIDC applications use per-client issuers, code/S256 PKCE, a white consent page,
+live directory scopes and persisted single-use refresh tokens. Configure them
+with `dgpctl system oauth2`; see [the API contract](docs/api.md#openid-connect)
+and [ADR 0010](docs/adr/0010-directory-owned-oidc.md).
