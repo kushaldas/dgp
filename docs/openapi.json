@@ -7214,6 +7214,35 @@
         ]
       }
     },
+    "/api/v1/self/device-invitations": {
+      "post": {
+        "summary": "Own elevated interactive session issues an add-only enrollment link and local QR, valid at most 15 minutes",
+        "operationId": "post__api_v1_self_device_invitations",
+        "responses": {
+          "201": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "self"
+        ]
+      }
+    },
     "/api/v1/system/entries/reload": {
       "post": {
         "summary": "Re-read configured local assertion files with elevated platform authority",

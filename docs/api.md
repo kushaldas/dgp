@@ -745,3 +745,34 @@ template and status; SQL spans contain operation names without statements or
 parameters. Request queries, credentials and bodies are excluded. W3C
 `traceparent`/`tracestate` correlate incoming requests. Collector failures do not
 block directory requests; the bounded queue may drop traces during an outage.
+
+## Enrolling another device
+
+`POST /api/v1/self/device-invitations` requires a live elevated interactive
+session. Bootstrap, service-token and certificate authentication cannot issue
+one. The target is always the authenticated person. The response is
+`{token, url, qr_svg, expires_at, addition_only: true}`. The maximum lifetime is
+15 minutes, clipped to the issuing session's effective authentication expiry.
+The token is returned once and stored only as a digest. A new invitation
+invalidates that person's prior device invitations and their staged edits.
+`dgpctl self enroll-device` prints the private link and deadline; the portal also
+shows a locally generated QR image.
+
+Redeem through the existing `POST /api/v1/credential-updates` reset-token body.
+The resulting edit capability can add passkeys or password/authenticator
+credentials and cancel its own pending additions. It cannot remove existing
+credentials, change SSH keys, or change the machine password. A commit must add
+at least one credential and consumes the invitation atomically. Existing
+credentials and sessions remain intact. Each operation checks the issuing
+session's current account, credential, policy and validity; logout or revocation
+invalidates the invitation immediately. Its lifetime can exceed the original
+short write window because elevation was required at issuance.
+
+`GET /api/v1/credential-updates/current` additionally returns `addition_only` and
+`allowed_fields` (passkeys, primary_password, ssh_public_keys, unix_password).
+Device recipients receive no existing-credential or SSH inventory. Source-owned
+accounts require a yielded interactive credential family before issuing an
+invitation, and all writes retain source ownership enforcement. Portal controls
+follow the yielded fields; an external credential portal remains available when
+configured. Capabilities remain in URL fragments, memory and the displayed QR;
+they are not sent to an external QR service or browser storage.

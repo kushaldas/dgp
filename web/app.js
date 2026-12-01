@@ -57,6 +57,7 @@ async function signedIn() {
 async function view(name) {
   show('account');
   $('app-password-value').textContent = ''; $('app-password-result').hidden = true;
+  dismissDevice();
   $('radius-value').textContent = ''; $('radius-result').hidden = true;
   for (const section of ['profile', 'credentials', 'sessions', 'applications']) $(section + '-view').hidden = section !== name;
   $('account-title').textContent = name[0].toUpperCase() + name.slice(1);
@@ -75,9 +76,11 @@ async function view(name) {
     if (source?.credential_portal) $('source-credential-link').href = source.credential_portal;
     const credentials = await api('/persons/' + session.person + '/credentials'); $('credential-list').replaceChildren();
     for (const credential of credentials) $('credential-list').append(row(credential.label, credential.kind + (credential.uuid === session.credential ? ' · This session' : ''), null));
-    $('edit-credentials').disabled = !session.writable;
-    await applicationPasswords();
-    $('generate-radius').disabled = !session.writable; $('delete-radius').disabled = !session.writable;
+    const fields = source?.yield_attributes;
+    $('edit-credentials').disabled = !session.writable || (fields && !fields.some(field => ['passkeys','primary_password','ssh_public_keys','unix_password'].includes(field)));
+    $('invite-device').disabled = !session.writable || (fields && !fields.some(field => ['passkeys','primary_password'].includes(field)));
+    await applicationPasswords(!fields || fields.includes('application_passwords'));
+    $('generate-radius').disabled = !session.writable || (fields && !fields.includes('radius_secret')); $('delete-radius').disabled = $('generate-radius').disabled;
   } else {
     const sessions = await api('/persons/' + session.person + '/sessions'); $('session-list').replaceChildren();
     for (const item of sessions.filter(s => !s.revoked_at)) $('session-list').append(row(item.uuid === session.session ? 'This session' : 'Account session', 'Expires ' + new Date(item.expires_at).toLocaleString(), session.writable ? 'Revoke' : null, async () => { await api('/persons/' + session.person + '/sessions/' + item.uuid, 'DELETE'); if (item.uuid === session.session) location.assign('/ui'); else await view('sessions'); }));
@@ -109,12 +112,16 @@ async function refreshEdits() {
   for (const addition of state.add) $('pending-list').append(row('Add ' + addition.label, addition.kind, 'Undo', async () => { await api('/credential-updates/current/remove', 'POST', { credential: addition.uuid }, true); await refreshEdits(); }));
   for (const removal of state.remove) $('pending-list').append(row('Remove credential', removal));
   $('existing-credentials').replaceChildren();
-  for (const item of state.existing.filter(item => !state.remove.includes(item.uuid))) $('existing-credentials').append(row(item.label, item.kind, 'Remove', async () => { await api('/credential-updates/current/remove', 'POST', {credential:item.uuid}, true); await refreshEdits(); }));
+  for (const item of state.existing.filter(item => !state.remove.includes(item.uuid))) $('existing-credentials').append(row(item.label, item.kind, state.allowed_fields.includes(item.kind.includes('passkey') ? 'passkeys' : 'primary_password') ? 'Remove' : null, async () => { await api('/credential-updates/current/remove', 'POST', {credential:item.uuid}, true); await refreshEdits(); }));
   $('ssh-existing').replaceChildren();
   for (const item of state.ssh_existing.filter(item => !state.ssh.some(change => change.label === item.label))) $('ssh-existing').append(row(item.label, item.fingerprint, 'Remove', async () => { await api('/credential-updates/current/ssh', 'PUT', {label:item.label,public_key:null}, true); await refreshEdits(); }));
   for (const item of state.ssh) $('pending-list').append(row((item.remove ? 'Remove SSH key ' : 'Set SSH key ') + item.label, 'Saved when you commit'));
   if (state.unix_password) $('pending-list').append(row(state.unix_password === 'set' ? 'Set machine password' : 'Remove machine password', 'Saved when you commit'));
-  $('unix-password-section').hidden = !state.posix;
+  $('passkey-section').hidden = !state.allowed_fields.includes('passkeys');
+  $('mfa-section').hidden = !state.allowed_fields.includes('primary_password');
+  $('ssh-section').hidden = state.addition_only || !state.allowed_fields.includes('ssh_public_keys');
+  $('unix-password-section').hidden = state.addition_only || !state.posix || !state.allowed_fields.includes('unix_password');
+  if (state.addition_only) $('edit-state').textContent = dirty ? 'Your new credential is ready to save. Existing credentials will be kept.' : 'Add a credential for this device. Existing credentials will be kept.';
   $('commit').disabled = !state.unsaved || state.pending;
 }
 $('recovery-form').onsubmit = action(async () => { await api('/auth/recovery', 'POST', {mail:$('recovery-mail').value}); $('recovery-mail').value=''; inform('If this address is eligible, a recovery email will arrive shortly.'); });
@@ -180,11 +187,13 @@ window.addEventListener('beforeunload', event => { if (dirty) { event.preventDef
 })();
 
 // Generated application passwords are displayed only in memory until dismissed.
-async function applicationPasswords() {
+let applicationPasswordsMutable = true;
+async function applicationPasswords(mutable = applicationPasswordsMutable) {
+  applicationPasswordsMutable = mutable;
   const data = await api('/self/application-passwords'); $('app-password-list').replaceChildren();
   $('password-application').replaceChildren(...data.applications.map(app => new Option(app.display_name, app.name)));
-  for (const item of data.items) $('app-password-list').append(row(item.label, item.application, session.writable ? 'Revoke password' : null, async () => { await api('/self/application-passwords/' + item.uuid, 'DELETE'); await applicationPasswords(); }));
-  for (const id of ['password-application','app-password-label','generate-app-password']) $(id).disabled = !session.writable || data.applications.length === 0;
+  for (const item of data.items) $('app-password-list').append(row(item.label, item.application, session.writable && mutable ? 'Revoke password' : null, async () => { await api('/self/application-passwords/' + item.uuid, 'DELETE'); await applicationPasswords(); }));
+  for (const id of ['password-application','app-password-label','generate-app-password']) $(id).disabled = !session.writable || !mutable || data.applications.length === 0;
 }
 $('app-password-form').onsubmit = action(async () => {
   const credential = await api('/self/application-passwords', 'POST', {application:$('password-application').value,label:$('app-password-label').value});
@@ -202,3 +211,18 @@ $('dismiss-radius').onclick = () => { $('radius-value').textContent = ''; $('rad
 $('delete-radius').onclick = action(async () => {
   await api('/persons/' + session.person + '/radius', 'DELETE'); $('dismiss-radius').click(); inform('Network secret deleted.');
 });
+
+// Invitation capabilities stay in this view and are discarded when it closes.
+function dismissDevice() {
+  $('device-invitation').hidden = true;
+  $('device-link').removeAttribute('href'); $('device-link').textContent = '';
+  $('device-qr').removeAttribute('src'); $('device-expiry').textContent = '';
+}
+$('invite-device').onclick = action(async () => {
+  const invitation = await api('/self/device-invitations', 'POST');
+  $('device-link').href = invitation.url; $('device-link').textContent = invitation.url;
+  $('device-qr').src = 'data:image/svg+xml;base64,' + btoa(invitation.qr_svg);
+  $('device-expiry').textContent = 'Expires ' + new Date(invitation.expires_at).toLocaleString();
+  $('device-invitation').hidden = false;
+});
+$('dismiss-device').onclick = dismissDevice;

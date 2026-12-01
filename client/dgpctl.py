@@ -128,6 +128,7 @@ def parser():
         session.add_parser(action)
     self_commands = sub.add_parser('self').add_subparsers(dest='action', required=True)
     self_commands.add_parser('whoami')
+    self_commands.add_parser('enroll-device', help='Create a private enrollment link valid for at most 15 minutes')
     passwords = self_commands.add_parser('application-password').add_subparsers(dest='operation', required=True)
     passwords.add_parser('list')
     generate = passwords.add_parser('generate'); generate.add_argument('application'); generate.add_argument('label')
@@ -361,6 +362,8 @@ def main(argv=None):
         return
     if args.command == 'self':
         if args.action == 'whoami': result = client.request('GET', '/api/v1/auth/session')
+        elif args.action == 'enroll-device':
+            result = client.request('POST', '/api/v1/self/device-invitations'); result.pop('qr_svg', None)
         else:
             base = '/api/v1/self/application-passwords'
             if args.operation == 'list': result = client.request('GET', base)

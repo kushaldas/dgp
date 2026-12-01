@@ -36,6 +36,7 @@ pub fn configure(routes: &mut web::ServiceConfig) {
     routes
         .route("/persons/{id}/credential-reset", web::post().to(reset))
         .route("/persons/{id}/credentials", web::get().to(status))
+        .route("/self/device-invitations", web::post().to(invite_device))
         .route(
             "/persons/{id}/credential-updates",
             web::post().to(start_authenticated),
@@ -184,6 +185,7 @@ async fn start_reset(
     let id: Uuid = row.try_get("", "person_id")?;
     live_person(&tx, id).await?;
     let actor: String = row.try_get("", "actor")?;
+    let device_invitation = actor.starts_with("device:");
     // Replacing an uncommitted attempt avoids an unbounded set of usable edit tokens.
     sql::exec(
         &tx,
@@ -200,6 +202,9 @@ async fn start_reset(
         row.try_get("", "expires_at")?,
     )
     .await?;
+    if device_invitation {
+        edit(&tx, &state.secrets, &token).await?;
+    }
     tx.commit().await?;
     Ok(HttpResponse::Created().json(json!({"token":token,"person":id,"unsaved":false})))
 }
@@ -271,6 +276,7 @@ struct UnixPasswordStage {
 }
 /// Server-held edit context with the original authority binding.
 struct Edit {
+    addition_only: bool,
     hash: String,
     person: Uuid,
     reset: Option<String>,
@@ -300,6 +306,7 @@ async fn edit(
     live_person(tx, person).await?;
     let reset: Option<String> = row.try_get("", "reset_hash")?;
     let session: Option<Uuid> = row.try_get("", "session_id")?;
+    let mut addition_only = false;
     if let Some(reset) = &reset {
         let reset_row = sql::one(tx, "SELECT actor,delivery_mail_hash FROM credential_reset WHERE token_hash=$1 AND consumed_at IS NULL AND expires_at>now()", vec![reset.clone().into()]).await?.ok_or(ApiError::Unauthorized)?;
         let actor: String = reset_row.try_get("", "actor")?;
@@ -343,6 +350,24 @@ async fn edit(
             if !allowed {
                 return Err(ApiError::Forbidden);
             }
+        } else if let Some(session) = actor.strip_prefix("device:") {
+            let session = Uuid::parse_str(session).map_err(|_| ApiError::Unavailable)?;
+            let issuer = sql::one(
+                tx,
+                "SELECT token_hash FROM user_session WHERE id=$1",
+                vec![session.into()],
+            )
+            .await?
+            .ok_or(ApiError::Unauthorized)?;
+            let access = Operator::Session(issuer.try_get("", "token_hash")?)
+                .access(tx)
+                .await?;
+            if access.person != Some(person) {
+                return Err(ApiError::Forbidden);
+            }
+            // Issuance required elevation. Its 15-minute capability may outlive
+            // the write window, but never its source session or credential.
+            addition_only = true;
         } else if actor != "bootstrap" {
             let issuer = Uuid::parse_str(&actor).map_err(|_| ApiError::Unavailable)?;
             sql::one(tx,"SELECT id FROM dgp_live_account WHERE id=$1 AND (valid_from IS NULL OR valid_from<=now()) AND (expires_at IS NULL OR expires_at>now())",vec![issuer.into()]).await?.ok_or(ApiError::Unauthorized)?;
@@ -373,12 +398,20 @@ async fn edit(
     } else {
         Operator::Bootstrap.access(tx).await?;
     }
+    let staged: Staged =
+        serde_json::from_value(row.try_get("", "staged")?).map_err(|_| ApiError::Unavailable)?;
+    // Enforce the narrower capability centrally, including its eventual commit.
+    if addition_only
+        && (!staged.remove.is_empty() || !staged.ssh.is_empty() || staged.unix_password.is_some())
+    {
+        return Err(ApiError::Forbidden);
+    }
     Ok(Edit {
+        addition_only,
         hash,
         person,
         reset,
-        staged: serde_json::from_value(row.try_get("", "staged")?)
-            .map_err(|_| ApiError::Unavailable)?,
+        staged,
         pending: row.try_get("", "pending")?,
     })
 }
@@ -413,7 +446,13 @@ async fn update_status(
     )
     .await?
     .is_some();
-    let result = json!({"person":edit.person,"unsaved":!edit.staged.add.is_empty() || !edit.staged.remove.is_empty() || !edit.staged.ssh.is_empty() || edit.staged.unix_password.is_some(),"add":edit.staged.add.iter().map(|a| json!({"uuid":a.id,"label":a.label,"kind":a.kind})).collect::<Vec<_>>(),"remove":edit.staged.remove,"pending":edit.pending.is_some(),"existing":existing,"ssh_existing":crate::unix::keys(&tx,edit.person).await?,"ssh":edit.staged.ssh.iter().map(|(label,key)|json!({"label":label,"remove":key.is_none()})).collect::<Vec<_>>(),"unix_password":edit.staged.unix_password.as_ref().map(|p|if p.material.is_some(){"set"}else{"remove"}),"posix":posix});
+    let mut result = json!({"person":edit.person,"addition_only":edit.addition_only,"unsaved":!edit.staged.add.is_empty() || !edit.staged.remove.is_empty() || !edit.staged.ssh.is_empty() || edit.staged.unix_password.is_some(),"add":edit.staged.add.iter().map(|a| json!({"uuid":a.id,"label":a.label,"kind":a.kind})).collect::<Vec<_>>(),"remove":edit.staged.remove,"pending":edit.pending.is_some(),"existing":existing,"ssh_existing":crate::unix::keys(&tx,edit.person).await?,"ssh":edit.staged.ssh.iter().map(|(label,key)|json!({"label":label,"remove":key.is_none()})).collect::<Vec<_>>(),"unix_password":edit.staged.unix_password.as_ref().map(|p|if p.material.is_some(){"set"}else{"remove"}),"posix":posix});
+    result["allowed_fields"] = json!(editable_fields(&tx, edit.person).await?);
+    if edit.addition_only {
+        result["existing"] = json!([]);
+        result["ssh_existing"] = json!([]);
+        result["posix"] = json!(false);
+    }
     tx.commit().await?;
     Ok(HttpResponse::Ok().json(result))
 }
@@ -751,6 +790,9 @@ async fn remove(
     {
         edit.staged.add.remove(index);
     } else {
+        if edit.addition_only {
+            return Err(ApiError::Forbidden);
+        }
         sql::one(
             &tx,
             "SELECT id FROM credential WHERE id=$1 AND person_id=$2 AND revoked_at IS NULL",
@@ -774,6 +816,11 @@ async fn commit(state: web::Data<AppState>, token: EditToken) -> Result<HttpResp
     if edit.pending.is_some() {
         return Err(ApiError::Invalid(
             "finish or cancel the pending credential before committing",
+        ));
+    }
+    if edit.addition_only && edit.staged.add.is_empty() {
+        return Err(ApiError::Invalid(
+            "enroll a new credential before completing a device invitation",
         ));
     }
     let policy = groups::effective_policy(&tx, edit.person).await?;
@@ -944,6 +991,10 @@ async fn stage_ssh(
         .transpose()?;
     let tx = state.db.begin().await?;
     let mut edit = edit(&tx, &state.secrets, &token.0).await?;
+    if edit.addition_only {
+        return Err(ApiError::Forbidden);
+    }
+
     if edit.staged.ssh.len() >= 64 && !edit.staged.ssh.contains_key(&input.label) {
         return Err(ApiError::Invalid("at most 64 SSH edits per session"));
     }
@@ -966,6 +1017,10 @@ async fn stage_unix_password(
 ) -> Result<HttpResponse, ApiError> {
     let tx = state.db.begin().await?;
     let mut edit = edit(&tx, &state.secrets, &token.0).await?;
+    if edit.addition_only {
+        return Err(ApiError::Forbidden);
+    }
+
     let mut staged = UnixPasswordStage {
         material: None,
         length: 0,
@@ -993,4 +1048,89 @@ async fn stage_unix_password(
     save(&tx, &edit).await?;
     tx.commit().await?;
     Ok(HttpResponse::Ok().json(json!({"unsaved":true})))
+}
+
+/// Self-issued, short-lived capability for adding a credential on another device.
+async fn invite_device(
+    actor: Operator,
+    state: web::Data<AppState>,
+) -> Result<HttpResponse, ApiError> {
+    if !matches!(actor, Operator::Session(_)) {
+        return Err(ApiError::Forbidden);
+    }
+    let tx = state.db.begin().await?;
+    groups::lock_graph(&tx).await?;
+    let access = actor.access(&tx).await?;
+    let person = access.person.ok_or(ApiError::Forbidden)?;
+    actor.credential_write(&tx, person, true).await?;
+    let session = access.session.ok_or(ApiError::Forbidden)?;
+    live_person(&tx, person).await?;
+    if sql::one(&tx,"SELECT e.entry_id FROM sync_entry e JOIN sync_account s ON s.id=e.source_id WHERE e.entry_id=$1 AND NOT (s.yield_attributes ?| ARRAY['passkeys','primary_password'])",vec![person.into()]).await?.is_some(){return Err(ApiError::Forbidden);}
+    let row = sql::one(
+        &tx,
+        "SELECT created_at,expires_at FROM user_session WHERE id=$1",
+        vec![session.into()],
+    )
+    .await?
+    .ok_or(ApiError::Unauthorized)?;
+    let created: DateTime<Utc> = row.try_get("", "created_at")?;
+    let expires: DateTime<Utc> = row.try_get("", "expires_at")?;
+    let expires = expires
+        .min(created + Duration::seconds(i64::from(access.policy.auth_expiry)))
+        .min(Utc::now() + Duration::minutes(15));
+    let token = security::token()?;
+    // Issuing a replacement invalidates any abandoned device invitation and edit.
+    sql::exec(&tx,"DELETE FROM credential_update u USING credential_reset r WHERE u.reset_hash=r.token_hash AND r.person_id=$1 AND r.actor LIKE 'device:%'",vec![person.into()]).await?;
+    sql::exec(
+        &tx,
+        "DELETE FROM credential_reset WHERE person_id=$1 AND actor LIKE 'device:%'",
+        vec![person.into()],
+    )
+    .await?;
+    sql::exec(
+        &tx,
+        "INSERT INTO credential_reset(token_hash,person_id,expires_at,actor) VALUES($1,$2,$3,$4)",
+        vec![
+            security::token_hash(&token).into(),
+            person.into(),
+            expires.into(),
+            format!("device:{session}").into(),
+        ],
+    )
+    .await?;
+    event(&tx, person, None, "credential.device_invited").await?;
+    let url = format!("{}/ui/reset#token={token}", state.origin);
+    let qr = qrcode::QrCode::new(url.as_bytes())
+        .map_err(|_| ApiError::Unavailable)?
+        .render::<qrcode::render::svg::Color>()
+        .min_dimensions(256, 256)
+        .build();
+    tx.commit().await?;
+    Ok(HttpResponse::Created().json(
+        json!({"token":token,"url":url,"qr_svg":qr,"expires_at":expires,"addition_only":true}),
+    ))
+}
+
+/// UI guidance mirrors source ownership; database triggers remain authoritative at commit.
+async fn editable_fields<C: ConnectionTrait>(
+    db: &C,
+    person: Uuid,
+) -> Result<Vec<String>, ApiError> {
+    let fields = [
+        "passkeys",
+        "primary_password",
+        "ssh_public_keys",
+        "unix_password",
+    ];
+    let row=sql::one(db,"SELECT s.yield_attributes FROM sync_entry e JOIN sync_account s ON s.id=e.source_id WHERE e.entry_id=$1",vec![person.into()]).await?;
+    if let Some(row) = row {
+        let yielded: Vec<String> = serde_json::from_value(row.try_get("", "yield_attributes")?)
+            .map_err(|_| ApiError::Unavailable)?;
+        Ok(yielded
+            .into_iter()
+            .filter(|value| fields.contains(&value.as_str()))
+            .collect())
+    } else {
+        Ok(fields.into_iter().map(str::to_owned).collect())
+    }
 }
