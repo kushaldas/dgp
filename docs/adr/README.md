@@ -33,3 +33,4 @@
 | [0029](0029-builtin-administrators.md) | Protected emergency identities with ordinary authentication | Accepted |
 | [0030](0030-explicit-anonymous-cli.md) | Explicit public CLI selection without credential inheritance | Accepted |
 | [0031](0031-distribution-pam-stacks.md) | Native Linux distribution acceptance and local PAM fallback | Accepted |
+| [0032](0032-portable-legacy-machine-passwords.md) | Bounded portable machine-password imports with verified upgrades | Accepted |

@@ -104,6 +104,7 @@ route('/entries/{id}/ssh/{label}','put','Store validated OpenSSH public key',obj
 route('/entries/{id}/ssh/{label}','delete','Revoke one labeled SSH key',status='204')
 route('/entries/{id}/unix-password','put','Set isolated machine password',obj({'password':{'type':'string','writeOnly':True,'minLength':15,'maxLength':128}},['password']),status='204')
 route('/entries/{id}/unix-password','delete','Remove machine password',status='204')
+route('/entries/{id}/unix-password/import','post','Import a bounded legacy machine hash; elevated Unix administrator required',obj({'hash':{'type':'string','writeOnly':True,'minLength':1,'maxLength':4096}},['hash']),status='204')
 for collection in ['accounts','groups']:
  route('/unix/'+collection,'get','Enumerate host identities',page=True,public=True)
  route('/unix/'+collection+'/{entry}','get','Resolve host identity by name, UUID or number',public=True)

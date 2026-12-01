@@ -1098,3 +1098,39 @@ Anonymous selection ignores `DGP_API_TOKEN` and cached sessions, does not open o
 write the session store, and never enables mutations. `login --name anonymous`
 checks availability only: select the name explicitly on later commands (or use
 `DGP_NAME=anonymous`). Named sessions and their default selection are preserved.
+
+## Portable legacy machine-password imports
+
+`POST /api/v1/entries/{id}/unix-password/import` accepts `{"hash":"encoded hash"}`
+and returns 204. It requires a current elevated `idm_unix_admins` operator and an
+existing POSIX person/service account. Owning an account or service alone does not
+grant import authority. Source-owned `unix_password` still requires an appropriate
+yield for a local import, even when the submitted encoding matches an earlier one.
+The normal plaintext password endpoints continue to enforce strength and breaches.
+
+Accepted formats are raw `$argon2id$` PHC or LDAP `{ARGON2}`; LDAP `{PBKDF2}`,
+`{PBKDF2-SHA1}`, `{PBKDF2-SHA256}`, `{PBKDF2-SHA512}`; Django `pbkdf2_sha256$...`;
+passlib `$pbkdf2$`, `$pbkdf2-sha256$`, `$pbkdf2-sha512$`; LDAP SHA/SSHA with
+SHA-1/256/512; `sambaNTPassword: HEX` and `ipaNTHash: BASE64`; and raw or
+LDAP `{CRYPT}` MD5/SHA-256/SHA-512 modular crypt (`$1$`, `$5$`, `$6$`).
+
+Encoded input is at most 4096 bytes. Argon2id versions 16/19 allow 8..64-byte salts,
+16..64-byte digests, 1..16 lanes, memory up to 131072 KiB, 1..8 iterations and at
+most 524288 KiB-iterations. PBKDF2 uses 1..64-byte salts, 16..64-byte digests and at
+most two million PRF iterations across output blocks. SHA crypt accepts explicit
+1000..200000 rounds (default 5000); salts and digest encodings have format-specific
+bounds. Malformed, excessive, unsupported and nonportable TPM-bound inputs return
+400 without replacing stored material. TPM hashes require their original hardware
+and key context and cannot be imported as portable password hashes.
+
+A successful machine login or LDAP bind upgrades imported material to native
+Argon2id without changing password age, source ownership or the LDAP generation.
+Failed authentication retains soft locks. Repeating the same encoded import
+preserves the upgrade and locks; importing different material changes password age
+and invalidates old LDAP binds. A normal password replacement forgets the import
+fingerprint. Material and fingerprints are not exposed by directory APIs.
+
+Use `dgpctl person|service-account posix import-password ENTRY HASH_FILE`; use `-`
+for stdin. The hash is read from the bounded file/stream and never supplied as a
+command-line argument or printed on success. These imports affect only machine
+passwords, not interactive MFA/passkeys or primary authentication assurance.

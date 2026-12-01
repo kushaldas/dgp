@@ -953,7 +953,7 @@ async fn commit(state: web::Data<AppState>, token: EditToken) -> Result<HttpResp
                     "machine password no longer meets account policy",
                 ));
             }
-            sql::exec(&tx,"INSERT INTO unix_password(entry_id,material) VALUES($1,$2) ON CONFLICT(entry_id) DO UPDATE SET material=EXCLUDED.material,changed_at=now(),failures=0,locked_until=NULL,last_failure=NULL",vec![edit.person.into(),material.clone().into()]).await?;
+            sql::exec(&tx,"INSERT INTO unix_password(entry_id,material) VALUES($1,$2) ON CONFLICT(entry_id) DO UPDATE SET material=EXCLUDED.material,changed_at=now(),failures=0,locked_until=NULL,last_failure=NULL,import_fingerprint=NULL",vec![edit.person.into(),material.clone().into()]).await?;
         } else {
             sql::exec(
                 &tx,

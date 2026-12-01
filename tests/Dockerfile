@@ -5,7 +5,7 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --locked \
     && uv run playwright install --with-deps chromium \
     && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-       libtss2-dev pkg-config tpm2-tools swtpm libnss3-tools build-essential libjson-c-dev libpam0g-dev pamtester ldap-utils openssh-server openssh-client \
+       libargon2-1 libtss2-dev pkg-config tpm2-tools swtpm libnss3-tools build-essential libjson-c-dev libpam0g-dev pamtester ldap-utils openssh-server openssh-client \
        freeradius freeradius-rest freeradius-utils eapoltest slapd python3-ldap 389-ds-base \
     && rm -rf /var/lib/apt/lists/*
 # Native NSS/PAM adapters and real RADIUS/LDAP source processes remain container-only.

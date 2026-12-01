@@ -207,6 +207,7 @@ def parser():
                 if operation == 'add-publickey': op.add_argument('key_file', help='OpenSSH public key file')
             for operation in ['set-password', 'delete-password']:
                 posix.add_parser(operation).add_argument('entry')
+            imported = posix.add_parser('import-password'); imported.add_argument('entry'); imported.add_argument('hash_file', help='Encoded hash file, or - for stdin; never a command-line hash')
         if entity == 'person':
             credentials = commands.add_parser('credential').add_subparsers(dest='operation',required=True)
             for operation in ['status','update']:
@@ -734,6 +735,16 @@ def main(argv=None):
             result = client.request('PUT', endpoint + '/unix-password', {'password': password})
         elif args.operation == 'delete-password':
             result = client.request('DELETE', endpoint + '/unix-password')
+        elif args.operation == 'import-password':
+            source = sys.stdin if args.hash_file == '-' else open(args.hash_file, encoding='utf-8')
+            try:
+                try: encoded = source.read(4099).removesuffix('\n').removesuffix('\r')
+                except UnicodeError: raise ApiError('Hash file must contain UTF-8 text.') from None
+            finally:
+                if source is not sys.stdin: source.close()
+            if not encoded or len(encoded)>4096 or any(char in encoded for char in '\r\n\0'):
+                raise ApiError('Hash file must contain one bounded encoded hash.')
+            result = client.request('POST', endpoint + '/unix-password/import', {'hash':encoded})
         else:
             try:
                 current = client.request('GET', endpoint + '/posix')

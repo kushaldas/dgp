@@ -145,7 +145,7 @@ pub(super) async fn bind(
                 &format!("unix-password:{person}"),
                 &row.try_get::<String>("", "material")?,
             )?;
-            if !security::verify_password(password, hash).await? {
+            if !crate::unix::verify_and_upgrade(&tx, state, person, password, hash).await? {
                 sql::exec(&tx,"UPDATE unix_password SET failures=CASE WHEN last_failure<now()-interval '24 hours' THEN 1 ELSE LEAST(failures+1,20) END,locked_until=now()+make_interval(secs=>CASE WHEN failures>=9 THEN 86400 ELSE power(2,LEAST(failures+1,9))::integer END),last_failure=now() WHERE entry_id=$1",vec![person.into()]).await?;
                 tx.commit().await?;
                 return Err(ApiError::Unauthorized);

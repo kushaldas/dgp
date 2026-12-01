@@ -27,6 +27,10 @@ pub fn configure(routes: &mut web::ServiceConfig) {
         .route("/entries/{id}/ssh/{label}", web::delete().to(ssh_delete))
         .route("/entries/{id}/unix-password", web::put().to(set_password))
         .route(
+            "/entries/{id}/unix-password/import",
+            web::post().to(import_password),
+        )
+        .route(
             "/entries/{id}/unix-password",
             web::delete().to(delete_password),
         )
@@ -403,11 +407,102 @@ async fn set_password(
     ))?;
     let hash = security::hash_password(input.password.clone()).await?;
     let material = state.secrets.seal(&format!("unix-password:{id}"), &hash)?;
-    sql::exec(&tx,"INSERT INTO unix_password(entry_id,material) VALUES($1,$2) ON CONFLICT(entry_id) DO UPDATE SET material=EXCLUDED.material,changed_at=now(),failures=0,locked_until=NULL,last_failure=NULL",vec![(*id).into(),material.into()]).await?;
+    sql::exec(&tx,"INSERT INTO unix_password(entry_id,material) VALUES($1,$2) ON CONFLICT(entry_id) DO UPDATE SET material=EXCLUDED.material,changed_at=now(),failures=0,locked_until=NULL,last_failure=NULL,import_fingerprint=NULL",vec![(*id).into(),material.into()]).await?;
     system::audit(&tx, &access.actor(), "unix.password.update").await?;
     tx.commit().await?;
     Ok(HttpResponse::NoContent().finish())
 }
+/// A legacy hash is migration-only write-only input, never a normal password bypass.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportedPassword {
+    hash: String,
+}
+
+/// Restrict imports to elevated Unix administrators, including current token ceilings.
+async fn import_password(
+    actor: Operator,
+    state: web::Data<AppState>,
+    id: web::Path<Uuid>,
+    input: web::Json<ImportedPassword>,
+) -> Result<HttpResponse, ApiError> {
+    let tx = state.db.begin().await?;
+    groups::lock_graph(&tx).await?;
+    let access = actor.access(&tx).await?;
+    access.write("idm_unix_admins")?;
+    store_import(&tx, &state, *id, &input.hash).await?;
+    system::audit(&tx, &access.actor(), "unix.password.import").await?;
+    tx.commit().await?;
+    Ok(HttpResponse::NoContent().finish())
+}
+
+/// Store a validated import under live source authority; repeat input preserves upgrades.
+pub(crate) async fn store_import(
+    tx: &DatabaseTransaction,
+    state: &AppState,
+    id: Uuid,
+    encoded: &str,
+) -> Result<(), ApiError> {
+    sql::one(tx,"SELECT a.id FROM dgp_live_account a JOIN unix_identity u ON u.entry_id=a.id WHERE a.id=$1 AND a.name<>'anonymous'",vec![id.into()]).await?.ok_or(ApiError::Invalid("enable POSIX on an account before importing a machine password"))?;
+    // Check even an idempotent request: matching material cannot bypass ownership.
+    sql::exec(
+        tx,
+        "SELECT dgp_sync_check($1,'unix_password')",
+        vec![id.into()],
+    )
+    .await?;
+    let hash = security::PasswordHash::import(encoded.to_owned())?;
+    let fingerprint = state
+        .secrets
+        .name_hash(&format!("dgp:legacy-unix:{id}:{encoded}"));
+    if sql::one(
+        tx,
+        "SELECT entry_id FROM unix_password WHERE entry_id=$1 AND import_fingerprint=$2",
+        vec![id.into(), fingerprint.clone().into()],
+    )
+    .await?
+    .is_some()
+    {
+        return Ok(());
+    }
+    let material = state.secrets.seal(&format!("unix-password:{id}"), &hash)?;
+    sql::exec(tx,"INSERT INTO unix_password(entry_id,material,import_fingerprint) VALUES($1,$2,$3) ON CONFLICT(entry_id) DO UPDATE SET material=EXCLUDED.material,import_fingerprint=EXCLUDED.import_fingerprint,changed_at=now(),failures=0,locked_until=NULL,last_failure=NULL",vec![id.into(),material.into(),fingerprint.into()]).await?;
+    Ok(())
+}
+
+/// Upgrade a proved legacy hash without changing password age or source ownership.
+/// Both HTTP host authentication and LDAP bind use this same transaction boundary.
+pub(crate) async fn verify_and_upgrade(
+    tx: &DatabaseTransaction,
+    state: &AppState,
+    id: Uuid,
+    password: String,
+    hash: security::PasswordHash,
+) -> Result<bool, ApiError> {
+    let upgrade = hash.needs_upgrade();
+    if !security::verify_password(password.clone(), hash).await? {
+        return Ok(false);
+    }
+    if upgrade {
+        let hash = security::hash_password(password).await?;
+        let material = state.secrets.seal(&format!("unix-password:{id}"), &hash)?;
+        sql::exec(
+            tx,
+            "SELECT set_config('dgp.verified_unix_password',$1,true)",
+            vec![id.to_string().into()],
+        )
+        .await?;
+        sql::exec(
+            tx,
+            "UPDATE unix_password SET material=$2 WHERE entry_id=$1",
+            vec![id.into(), material.into()],
+        )
+        .await?;
+        system::audit(tx, &id.to_string(), "unix.password.upgraded").await?;
+    }
+    Ok(true)
+}
+
 /// Removing a machine credential has no effect on passkeys or interactive sessions.
 async fn delete_password(
     actor: Operator,
@@ -454,7 +549,7 @@ async fn authenticate(
         &format!("unix-password:{id}"),
         &row.try_get::<String>("", "material")?,
     )?;
-    if !security::verify_password(input.password.clone(), hash).await? {
+    if !verify_and_upgrade(&tx, &state, id, input.password.clone(), hash).await? {
         sql::exec(&tx,"UPDATE unix_password SET failures=CASE WHEN last_failure<now()-interval '24 hours' THEN 1 ELSE failures+1 END,locked_until=now()+make_interval(secs=>CASE WHEN failures>=9 THEN 86400 ELSE power(2,LEAST(failures+1,9))::integer END),last_failure=now() WHERE entry_id=$1",vec![id.into()]).await?;
         tx.commit().await?;
         return Err(ApiError::Unauthorized);

@@ -4,6 +4,8 @@
 //! SHA-256 digest of bearer secrets. Recoverable credential material is encrypted
 //! under a domain-separated key from the mounted instance secret.
 
+mod legacy;
+
 use crate::error::ApiError;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::{
@@ -115,9 +117,33 @@ pub fn token_hash(token: &str) -> String {
 
 /// Stored Argon2id parameters and unique salt; never part of API responses.
 #[derive(Serialize, serde::Deserialize)]
-pub struct PasswordHash {
-    salt: String,
-    hash: String,
+#[serde(untagged, deny_unknown_fields)]
+pub enum PasswordHash {
+    /// Existing fixed-parameter representation, preserved for stored credentials.
+    Native {
+        /// URL-safe random salt, internal encrypted storage only.
+        salt: String,
+        /// URL-safe Argon2id digest, internal encrypted storage only.
+        hash: String,
+    },
+    /// Validated migration input; never generated for a new password.
+    Imported {
+        /// Original encoded hash, encrypted with its account/purpose binding.
+        legacy: String,
+    },
+}
+
+impl PasswordHash {
+    /// Bound imported parameters before any material reaches persistent storage.
+    pub fn import(encoded: String) -> Result<Self, ApiError> {
+        legacy::parse(&encoded)?;
+        Ok(Self::Imported { legacy: encoded })
+    }
+
+    /// Successful legacy verification must replace this material with native Argon2id.
+    pub fn needs_upgrade(&self) -> bool {
+        matches!(self, Self::Imported { .. })
+    }
 }
 
 /// Hash an already strength-checked password on a bounded blocking worker.
@@ -128,7 +154,7 @@ pub async fn hash_password(password: String) -> Result<PasswordHash, ApiError> {
         password_hasher()?
             .hash_password_into(password.as_bytes(), &salt, &mut output)
             .map_err(|_| ApiError::Unavailable)?;
-        Ok(PasswordHash {
+        Ok(PasswordHash::Native {
             salt: URL_SAFE_NO_PAD.encode(salt),
             hash: URL_SAFE_NO_PAD.encode(output),
         })
@@ -141,12 +167,23 @@ pub async fn hash_password(password: String) -> Result<PasswordHash, ApiError> {
 pub async fn verify_password(password: String, hash: PasswordHash) -> Result<bool, ApiError> {
     tokio::task::spawn_blocking(move || {
         use subtle::ConstantTimeEq;
+        let (salt, expected) = match hash {
+            PasswordHash::Native { salt, hash } => (salt, hash),
+            PasswordHash::Imported { legacy: encoded } => {
+                return legacy::parse(&encoded)
+                    .and_then(|hash| hash.verify(&password))
+                    .map_err(|_| ApiError::Unavailable);
+            }
+        };
         let salt = URL_SAFE_NO_PAD
-            .decode(hash.salt)
+            .decode(salt)
             .map_err(|_| ApiError::Unavailable)?;
         let expected = URL_SAFE_NO_PAD
-            .decode(hash.hash)
+            .decode(expected)
             .map_err(|_| ApiError::Unavailable)?;
+        if salt.len() != 16 || expected.len() != 32 {
+            return Err(ApiError::Unavailable);
+        }
         let mut output = [0; 32];
         password_hasher()?
             .hash_password_into(password.as_bytes(), &salt, &mut output)

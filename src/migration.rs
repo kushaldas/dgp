@@ -28,6 +28,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261201_000017_attestation::Migration),
             Box::new(m20261201_000018_password_feedback::Migration),
             Box::new(m20261201_000019_builtin_administrators::Migration),
+            Box::new(m20261201_000020_legacy_unix_passwords::Migration),
         ]
     }
 }
@@ -552,6 +553,33 @@ mod m20261201_000019_builtin_administrators {
         async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
             Err(DbErr::Custom(
                 "built-in identity migrations are irreversible".into(),
+            ))
+        }
+    }
+}
+
+/// Preserve import identity across verified password-algorithm upgrades.
+mod m20261201_000020_legacy_unix_passwords {
+    use super::*;
+    /// Register idempotent imports and a narrowly scoped verification write guard.
+    pub struct Migration;
+    impl MigrationName for Migration {
+        fn name(&self) -> &str {
+            "m20261201_000020_legacy_unix_passwords"
+        }
+    }
+    #[async_trait::async_trait]
+    impl MigrationTrait for Migration {
+        async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+            manager
+                .get_connection()
+                .execute_unprepared(include_str!("../migrations/0020_legacy_unix_passwords.sql"))
+                .await?;
+            Ok(())
+        }
+        async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+            Err(DbErr::Custom(
+                "legacy password migrations are irreversible".into(),
             ))
         }
     }
