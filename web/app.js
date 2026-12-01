@@ -1,6 +1,7 @@
 /* DGP portal: bearer secrets stay in Secure HttpOnly cookies; edit tokens stay in memory. */
 'use strict';
 const $ = id => document.getElementById(id);
+let adminReturn = location.pathname === '/ui/admin';
 let session = null, profile = null, editToken = null, dirty = false, loginStep = 'name', reauth = false;
 const api = async (path, method = 'GET', body, editing = false) => {
   const headers = { 'Content-Type': 'application/json' };
@@ -14,10 +15,12 @@ const action = fn => async event => {
   event?.preventDefault(); $('error').hidden = true;
   const button = event?.submitter || (event?.currentTarget?.tagName === 'BUTTON' ? event.currentTarget : null);
   const editing = event?.currentTarget?.closest?.('#editor');
+  const administering = event?.currentTarget?.closest?.('#admin-view');
+  if (administering) $('admin-all').disabled = true;
   if (editing) $('credential-fields').disabled = true;
   if (button) button.disabled = true;
   try { await fn(event); } catch (error) { if (event?.currentTarget?.id === 'login-form') { loginStep = 'name'; $('username').disabled = false; $('otp-step').hidden = true; $('password-step').hidden = true; $('login-password').value = ''; $('login-code').value = ''; $('login-submit').textContent = 'Continue'; } $('error').textContent = error.message; $('error').hidden = false; }
-  finally { if (button) button.disabled = false; if (editing) $('credential-fields').disabled = false; }
+  finally { if (button) button.disabled = false; if (editing) $('credential-fields').disabled = false; if (administering) $('admin-all').disabled = false; }
 };
 function show(name) { for (const id of ['signin', 'account', 'reset', 'editor', 'recovery', 'signup', 'oauth-consent']) $(id).hidden = id !== name; }
 function row(title, detail, buttonText, callback) {
@@ -54,17 +57,24 @@ async function signedIn() {
   $('username').disabled = false; $('login-submit').textContent = 'Continue';
   $('privilege').textContent = session.writable ? 'Changes enabled' : 'Read-only session';
   $('elevate').hidden = session.writable;
-  await view('profile');
+  $('admin-nav').hidden = !adminEnabled();
+  await view(adminReturn ? 'admin' : 'profile');
 }
 async function view(name) {
+  if (dirty) throw new Error('Commit or cancel your credential changes before leaving the editor.');
+  if (name === 'admin' && !adminEnabled()) { name='profile'; inform('Experimental administration is not enabled for this account.'); }
+  adminReturn = name === 'admin';
+  history.replaceState(null, '', adminReturn ? '/ui/admin' : '/ui');
   show('account');
   $('app-password-value').textContent = ''; $('app-password-result').hidden = true;
   dismissDevice();
   clearVerification();
   $('radius-value').textContent = ''; $('radius-result').hidden = true;
-  for (const section of ['profile', 'credentials', 'sessions', 'applications', 'identify']) $(section + '-view').hidden = section !== name;
+  for (const section of ['profile', 'credentials', 'sessions', 'applications', 'identify', 'admin']) $(section + '-view').hidden = section !== name;
   $('account-title').textContent = name[0].toUpperCase() + name.slice(1);
-  if (name === 'identify') {
+  if (name === 'admin') {
+    $('account-title').textContent='Administration'; await adminLoad();
+  } else if (name === 'identify') {
     $('account-title').textContent='Verify identity';
   } else if (name === 'applications') {
     const apps = await api('/applications'); $('application-list').replaceChildren();
@@ -291,3 +301,73 @@ $('identify-confirm').onsubmit=action(async()=>{
 });
 $('identify-refresh').onclick=action(refreshVerification);
 $('identify-cancel').onclick=action(async()=>{if(verificationId)await api('/self/identify/'+verificationId,'DELETE');clearVerification();inform('Verification cancelled.');});
+
+// The experimental view uses existing API permissions and original revision snapshots.
+let adminEntry=null, adminAfter=null;
+const adminKind=()=>$('admin-kind').value;
+const adminBase=()=>adminKind()==='oauth2' ? '/system/oauth2' : '/'+adminKind();
+const adminEnabled=()=>session?.roles.includes('idm_ui_enable_experimental_features');
+function adminWritable(creating=false) {
+  const roles={persons:'idm_people_admins',groups:'idm_group_admins',oauth2:'idm_oauth2_admins'};
+  return session?.writable && (session.roles.includes(roles[adminKind()]) || (creating && adminKind()==='persons' && session.roles.includes('idm_people_on_boarding')));
+}
+function adminPath(entry) { return adminBase()+'/'+encodeURIComponent(adminKind()==='oauth2' ? entry.name : entry.uuid); }
+async function adminLoad(more=false) {
+  session=await api('/auth/session');
+  $('admin-nav').hidden=!adminEnabled();
+  if(!adminEnabled()){await view('profile');throw new Error('Experimental administration is not enabled for this account.');}
+  const oauth=$('admin-kind').querySelector('[value="oauth2"]');oauth.disabled=!session.roles.includes('idm_oauth2_admins');
+  if(oauth.disabled && adminKind()==='oauth2')$('admin-kind').value='persons';
+  $('admin-create').disabled=!adminWritable(true);
+  if(!more){adminAfter=null;$('admin-list').replaceChildren();}
+  const result=await api(adminBase()+(adminKind()==='oauth2' ? '' : '?limit=50'+(adminAfter ? '&after='+encodeURIComponent(adminAfter) : '')));
+  const items=Array.isArray(result) ? result : result.items;
+  adminAfter=Array.isArray(result) ? null : result.next;
+  for(const entry of items)$('admin-list').append(row(entry.name,entry.display_name || entry.description || entry.config?.display_name || '', 'Open',()=>adminOpen(entry)));
+  $('admin-more').hidden=!adminAfter;
+}
+function adminShow(entry) {
+  adminEntry=entry;
+  const kind=adminKind(), creating=!entry;
+  $('admin-reload-entry').hidden=creating;
+  $('admin-details').hidden=false;$('admin-heading').textContent=creating ? 'Create entry' : 'Entry details';
+  $('admin-identity').textContent=entry ? entry.uuid+' · Revision '+entry.revision : '';
+  $('admin-access').textContent=adminWritable(creating) ? 'Changes enabled. Other settings are preserved.' : 'Read-only. Enable changes and use an account with the required directory role to edit.';
+  $('admin-fields').disabled=!adminWritable(creating);
+  $('admin-name').value=entry?.name || '';$('admin-name').disabled=!!entry && (kind==='oauth2' || !!entry.builtin);
+  $('admin-display-label').textContent=kind==='groups' ? 'Description' : 'Display name';
+  $('admin-display').required=kind!=='groups';$('admin-display').value=kind==='groups' ? entry?.description || '' : kind==='oauth2' ? entry?.config.display_name || '' : entry?.display_name || '';
+  $('admin-person-fields').hidden=kind!=='persons';$('admin-legal').value=entry?.legal_name || '';
+  $('admin-mail-fields').hidden=kind==='oauth2';$('admin-mail').value=(entry?.mail || []).join('\n');
+  $('admin-oauth-fields').hidden=kind!=='oauth2';$('admin-landing').value=entry?.config?.landing_url || '';$('admin-redirects').value=(entry?.config?.redirect_uris || []).join('\n');
+  $('admin-public').checked=entry?.config?.public || false;$('admin-public').disabled=!creating;
+  $('admin-delete-name').value='';$('admin-delete-area').hidden=creating || !!entry.builtin;
+  $('admin-delete').disabled=!adminWritable();$('admin-delete-name').disabled=!adminWritable();
+}
+async function adminOpen(entry) { adminShow(await api(adminPath(entry))); }
+$('admin-kind').onchange=action(async()=>{$('admin-details').hidden=true;adminEntry=null;await adminLoad();});
+$('admin-reload').onclick=action(()=>adminLoad());
+$('admin-more').onclick=action(()=>adminLoad(true));
+$('admin-create').onclick=action(()=>adminShow(null));
+$('admin-form').onsubmit=action(async()=>{
+  const kind=adminKind(),creating=!adminEntry;
+  if(!adminWritable(creating))throw new Error('This session cannot make this change.');
+  const lines=id=>$(id).value.split('\n').map(s=>s.trim()).filter(Boolean);
+  let body;
+  if(kind==='persons')body={name:$('admin-name').value,display_name:$('admin-display').value,legal_name:$('admin-legal').value || null,mail:lines('admin-mail'),valid_from:adminEntry?.valid_from || null,expires_at:adminEntry?.expires_at || null};
+  else if(kind==='groups')body={name:$('admin-name').value,description:$('admin-display').value,mail:lines('admin-mail')};
+  else {
+    const config={...(adminEntry?.config || {public:$('admin-public').checked}),display_name:$('admin-display').value,landing_url:$('admin-landing').value || null,redirect_uris:lines('admin-redirects')};
+    body=creating ? {name:$('admin-name').value,config} : {revision:adminEntry.revision,config};
+  }
+  const path=creating ? adminBase() : adminPath(adminEntry)+(kind==='oauth2' ? '' : '?revision='+adminEntry.revision);
+  const result=await api(path,creating ? 'POST' : 'PUT',body);
+  await adminLoad();adminShow(result);inform('Entry saved.');
+});
+$('admin-delete').onclick=action(async()=>{
+  if(!adminEntry || !adminWritable() || $('admin-delete-name').value!==adminEntry.name)throw new Error('Enter the exact current entry name to confirm deletion.');
+  await api(adminPath(adminEntry)+'?revision='+adminEntry.revision,'DELETE');
+  adminEntry=null;$('admin-details').hidden=true;await adminLoad();inform('Entry deleted.');
+});
+
+$('admin-reload-entry').onclick=action(async()=>{if(adminEntry)await adminOpen(adminEntry);});

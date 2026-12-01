@@ -40,4 +40,4 @@ code, pre { background: #f5f7f9; border: 1px solid #dfe5eb; border-radius: 4px; 
 
 #brand-image { max-width: 120px; max-height: 48px; object-fit: contain; }
 
-#credential-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
+#credential-fields, #admin-all, #admin-fields { border: 0; padding: 0; margin: 0; min-width: 0; }

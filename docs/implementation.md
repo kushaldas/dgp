@@ -14,7 +14,7 @@ solely because its foundation exists.
 | 05 Account policy | Validated strict composition; session/privilege expiry, credential strength, password floors and result limits enforced; LDAP primary fallback is explicit opt-in; attestation enforcement awaits attested enrollment |
 | 06 Roles/access | Built-in capability evaluation, transaction-time rechecks, PII/mail projections and high-privilege delegation/recovery protection implemented; custom profiles and additional integration capabilities pending |
 | 07 Service accounts | Owned service CRUD, compact signed read-only/write tokens, issuance ceilings, live membership, expiry and individual revocation implemented; generated HTTP passwords, OAuth token exchange and client-credentials bindings implemented |
-| 08 User portal | Simple white portal with real passkey/MFA sign-in, step-up, profile editing, credential staging/commit/cancel and sessions; staged SSH/machine credentials and mailbox recovery/signup implemented; application launch/consent and per-device application-password management implemented; 15-minute device invitations with locally generated QR codes and source-aware controls implemented; existing-credential editing and interactive CLI implemented; reciprocal identity verification implemented; experimental administration remains |
+| 08 User portal | Simple white portal with real passkey/MFA sign-in, step-up, profile editing, credential staging/commit/cancel and sessions; staged SSH/machine credentials and mailbox recovery/signup implemented; application launch/consent and per-device application-password management implemented; 15-minute device invitations with locally generated QR codes and source-aware controls implemented; existing-credential editing and interactive CLI implemented; reciprocal identity verification implemented; experimental people/group/OAuth administration with original-revision checks and preserved unexposed settings implemented; attested enrollment follows credential work |
 | 09 OIDC | Per-client registration/issuers/keys, confidential and public code+PKCE flows, browser login/consent, persistent replay, live scope/claim maps, refresh rotation, introspection/revocation, scheduled key rotation and compatibility settings implemented; service grants implemented; device preview, inbound federation and OAuth tester remain |
 | 10 LDAP | TLS-only read-only bind/search/filter/compare/whoami, live API-token authority, reduced password views, scoped application passwords, attribute mappings, flattened membership, SSH/password-change publication, configurable base/limits and OpenLDAP container tests implemented |
 | 11 Unix/Linux | POSIX identities/private groups, isolated passwords, encrypted bounded offline cache, local-file precedence, native glibc NSS/PAM adapters and Debian container tests implemented; TPM, local group grafts, home aliases and additional distributions pending |
@@ -35,7 +35,7 @@ solely because its foundation exists.
 
 ## Next implementation slices
 
-1. Experimental portal administration, attestation/import paths,
+1. Attestation/import paths, complete credential strength feedback,
    remaining Unix host options, federation/device OAuth and CLI tools.
 
 Features 14, 17, 18, 24 and 25 will be handled separately at the user's request.

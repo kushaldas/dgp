@@ -850,3 +850,23 @@ dgpctl self identify-user confirm VERIFICATION_UUID # privately prompts for retu
 dgpctl self identify-user status VERIFICATION_UUID
 dgpctl self identify-user cancel VERIFICATION_UUID
 ```
+
+## Experimental web administration
+
+`/ui/admin` is visible to accounts in `idm_ui_enable_experimental_features`.
+The flag grants no directory permissions. People, group and OAuth-client forms
+use the existing APIs and require their normal administrative roles and a live
+write window. Read-only sessions can inspect entries but cannot save or delete.
+OAuth administration is available only with `idm_oauth2_admins`.
+
+The current subset manages people names/display/legal names/mail, group names/
+descriptions/mail, and OAuth display/landing/redirect settings. It can create and
+delete these entries. Person validity, group policy/delegation/membership and
+unexposed OAuth configuration survive form saves. Public/confidential client type
+and client name are fixed after creation. Advanced access mappings, secrets and
+delegated-entry operations remain available through the CLI/API.
+
+Forms submit the originally displayed revision. A stale save fails with `409`;
+**Reload entry** explicitly obtains a fresh snapshot. Deletion requires the exact
+entry name and current revision. Source-managed fields remain subject to the same
+server-side ownership guards as direct API writes.

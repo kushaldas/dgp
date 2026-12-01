@@ -21,3 +21,4 @@
 | [0017](0017-device-enrollment.md) | Self-issued addition-only device enrollment | Accepted |
 | [0018](0018-credential-edits.md) | Transactional edits merged into current authentication state | Accepted |
 | [0019](0019-identity-verification.md) | Reciprocal proof bound to two live account sessions | Accepted |
+| [0020](0020-experimental-admin-ui.md) | Experimental forms over existing directory authority and revisions | Accepted |
