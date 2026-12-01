@@ -28,6 +28,18 @@ x-application: &application
   security_opt:
     - no-new-privileges:true
 
+# Disposable native clients have their own OS account databases and homes.
+x-native-test: &native-test
+  init: true
+  profiles: [test]
+  environment:
+    DGP_TEST_URL: https://app:8443
+  volumes:
+    - secrets:/run/dgp:ro
+  depends_on:
+    app:
+      condition: service_healthy
+
 services:
   init:
     image: dgp-tools:dev
@@ -131,6 +143,36 @@ services:
     security_opt: [apparmor=unconfined]
     environment:
       DGP_TEST_HOME_MOUNT: "1"
+
+  unix-ubuntu-tests:
+    <<: *native-test
+    image: dgp-unix-ubuntu-tests:dev
+    build:
+      context: .
+      dockerfile: tests/unix-distros/Dockerfile
+      args:
+        DGP_BASE: ubuntu
+        DGP_DISTRO: ubuntu
+
+  unix-fedora-tests:
+    <<: *native-test
+    image: dgp-unix-fedora-tests:dev
+    build:
+      context: .
+      dockerfile: tests/unix-distros/Dockerfile
+      args:
+        DGP_BASE: fedora
+        DGP_DISTRO: fedora
+
+  unix-almalinux-tests:
+    <<: *native-test
+    image: dgp-unix-almalinux-tests:dev
+    build:
+      context: .
+      dockerfile: tests/unix-distros/Dockerfile
+      args:
+        DGP_BASE: almalinux
+        DGP_DISTRO: almalinux
 
 volumes:
   secrets:

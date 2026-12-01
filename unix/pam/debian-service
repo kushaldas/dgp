@@ -1,0 +1,11 @@
+# Example service stack: preserve local-account password and expiry checks.
+auth sufficient pam_dgp.so
+auth include common-auth
+# A successful local-file lookup skips the directory-only account gate.
+account [success=1 default=ignore] pam_localuser.so
+account [success=done default=die] pam_dgp.so
+account include common-account
+# Only directory authorization sets the marker consumed by this session hook.
+session required pam_dgp.so
+session include common-session
+password include common-password

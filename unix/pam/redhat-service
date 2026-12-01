@@ -1,0 +1,9 @@
+# Example service stack for an authselect-managed system-auth configuration.
+auth sufficient pam_dgp.so
+auth include system-auth
+account [success=1 default=ignore] pam_localuser.so
+account [success=done default=die] pam_dgp.so
+account include system-auth
+session required pam_dgp.so
+session include system-auth
+password include system-auth

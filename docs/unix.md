@@ -1,6 +1,6 @@
 # Unix clients and SSH
 
-Install `client/` with its `unix` extra into a root-managed environment. It provides
+Install `client/` with its `unix` extra into a root-managed Python 3.15 environment. It provides
 `dgp-unixd`, `dgp-unixd-tasks` and `dgp-authorized-keys`. Build `unix/Makefile` with the distribution's
 C compiler, json-c, PAM and TPM2-TSS development packages (`libtss2-dev` and
 `pkg-config` on Debian). Install the compiled `dgp-tpm` helper in
@@ -74,7 +74,8 @@ The default cache refresh is five minutes and offline ceiling one day (configura
 up to seven days). Remote revocation cannot reach a disconnected host; use a short
 ceiling or zero when offline login is unsuitable. Non-Linux adapters remain
 follow-up work. Current integration tests use real glibc `getent`, `id` and
-`pamtester` inside the Debian/Python 3.15 test container.
+PAM on Debian, Ubuntu 24.04, Fedora 44 and AlmaLinux 10. The extra distribution
+containers install the client package in a Python 3.15 virtual environment.
 
 
 ## Local group membership and Unix names
@@ -213,3 +214,37 @@ friendly aliases, renames, repeated login, revocation and failure when tasks are
 absent. A separate disposable test container grants only the additional mount
 capability and AppArmor exception needed to exercise real bind mounts. It mounts
 no host homes and has no Docker socket.
+
+## Distribution PAM examples and acceptance coverage
+
+`unix/pam/debian-service` includes the Debian/Ubuntu `common-*` stack;
+`unix/pam/redhat-service` includes Fedora/AlmaLinux `system-auth`. They are service
+examples, not replacements for every existing login policy. Keep site-specific
+account checks (for example `pam_access` or `pam_nologin`) before the directory
+account success can finish that portion of the stack. Preserve the service's
+other session requirements when integrating these lines.
+
+The examples try directory authentication first and then the system defaults.
+For account authorization, a successful `pam_localuser` lookup skips the DGP gate
+and reaches the distribution's local expiry checks. Every other account must pass
+DGP authorization; a directory denial cannot fall through to a permissive local
+account module. The DGP session hook prepares only homes whose PAM transaction
+passed directory account authorization.
+
+Current Fedora and AlmaLinux 10 use authselect's `local` profile; the former
+`minimal` profile was removed ([authselect release notes](https://github.com/authselect/authselect/releases)).
+The test images select `local` only inside their disposable filesystem. On an
+existing machine, retain its intended authselect configuration and integrate the
+service example without overwriting managed `system-auth` files. Keep `dgp` first
+in the passwd/group NSS order, with `systemd` last where it is used.
+
+The normal `scripts/test.sh` harness builds and runs all three extra clients.
+Each compiles `libnss_dgp.so.2` and `pam_dgp.so` using its native compiler/libraries
+with warnings as errors, and exercises six scenarios against the real TLS server:
+name/numeric/group lookups; directory password login and stable home creation;
+local passwords and shadow expiry; revoked-directory and unknown-account denial;
+bounded offline login with local fallback; and local/directory name collisions.
+The Python runtime dependencies come from the acceptance lock. Test containers
+mount only isolated TLS credentials, never host account files, homes or a Docker
+socket. These tests do not boot systemd or validate enforcing SELinux policy;
+the separate Debian software-TPM and privileged bind-mount tests remain in place.
