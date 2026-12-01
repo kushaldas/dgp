@@ -40,3 +40,5 @@
 - [0035: Session-bound OAuth device authorization](0035-session-bound-oauth-device-authorization.md) - accepted.
 
 - [0038: Explicit inbound federation](0038-inbound-federation.md) - accepted.
+
+- [0039: Custom schema and attribute grants](0039-custom-schema-and-attribute-grants.md) - accepted.

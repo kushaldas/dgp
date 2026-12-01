@@ -3462,6 +3462,775 @@
         ]
       }
     },
+    "/api/v1/schema/attributes": {
+      "get": {
+        "summary": "Inspect active custom attribute definitions",
+        "operationId": "get__api_v1_schema_attributes",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "schema"
+        ]
+      },
+      "post": {
+        "summary": "Create custom attribute; elevated idm_schema_admins required",
+        "operationId": "post__api_v1_schema_attributes",
+        "responses": {
+          "201": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "schema"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^x_[a-z][a-z0-9_]{0,61}$",
+                    "maxLength": 64
+                  },
+                  "config": {
+                    "$ref": "#/components/schemas/CustomAttribute"
+                  }
+                },
+                "required": [
+                  "name",
+                  "config"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/schema/attributes/{name}": {
+      "get": {
+        "summary": "Inspect custom attribute and its revision",
+        "operationId": "get__api_v1_schema_attributes_name",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "schema"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "put": {
+        "summary": "Replace custom attribute after validating dependencies and stored values",
+        "operationId": "put__api_v1_schema_attributes_name",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "schema"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "config": {
+                    "$ref": "#/components/schemas/CustomAttribute"
+                  }
+                },
+                "required": [
+                  "revision",
+                  "config"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete unused custom attribute; names remain reserved",
+        "operationId": "delete__api_v1_schema_attributes_name",
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "schema"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/schema/classes": {
+      "get": {
+        "summary": "Inspect active custom class definitions",
+        "operationId": "get__api_v1_schema_classes",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "schema"
+        ]
+      },
+      "post": {
+        "summary": "Create custom class; elevated idm_schema_admins required",
+        "operationId": "post__api_v1_schema_classes",
+        "responses": {
+          "201": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "schema"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^x_[a-z][a-z0-9_]{0,61}$",
+                    "maxLength": 64
+                  },
+                  "config": {
+                    "$ref": "#/components/schemas/CustomClass"
+                  }
+                },
+                "required": [
+                  "name",
+                  "config"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/schema/classes/{name}": {
+      "get": {
+        "summary": "Inspect custom class and its revision",
+        "operationId": "get__api_v1_schema_classes_name",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "schema"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "put": {
+        "summary": "Replace custom class after validating dependencies and stored values",
+        "operationId": "put__api_v1_schema_classes_name",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "schema"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "config": {
+                    "$ref": "#/components/schemas/CustomClass"
+                  }
+                },
+                "required": [
+                  "revision",
+                  "config"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete unused custom class; names remain reserved",
+        "operationId": "delete__api_v1_schema_classes_name",
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "schema"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/system/access-controls": {
+      "get": {
+        "summary": "Inspect active custom profile definitions; access-control administrator required",
+        "operationId": "get__api_v1_system_access_controls",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ]
+      },
+      "post": {
+        "summary": "Create custom profile; elevated idm_access_control_admins required",
+        "operationId": "post__api_v1_system_access_controls",
+        "responses": {
+          "201": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^x_[a-z][a-z0-9_]{0,61}$",
+                    "maxLength": 64
+                  },
+                  "config": {
+                    "$ref": "#/components/schemas/CustomAccessProfile"
+                  }
+                },
+                "required": [
+                  "name",
+                  "config"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/system/access-controls/{name}": {
+      "get": {
+        "summary": "Inspect custom profile and its revision",
+        "operationId": "get__api_v1_system_access_controls_name",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "put": {
+        "summary": "Replace custom profile after validating dependencies and stored values",
+        "operationId": "put__api_v1_system_access_controls_name",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "config": {
+                    "$ref": "#/components/schemas/CustomAccessProfile"
+                  }
+                },
+                "required": [
+                  "revision",
+                  "config"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete unused custom profile; names remain reserved",
+        "operationId": "delete__api_v1_system_access_controls_name",
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/entries/{id}/extensions": {
+      "get": {
+        "summary": "Project only currently readable auxiliary attributes and their shared extension revision",
+        "operationId": "get__api_v1_entries_id_extensions",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "entries"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ]
+      },
+      "patch": {
+        "summary": "Atomically patch classes and attributes under live grants, source ownership and separate revision",
+        "operationId": "patch__api_v1_entries_id_extensions",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "entries"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExtensionPatch"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/system/domain": {
       "get": {
         "summary": "Inspect domain configuration",
@@ -9412,6 +10181,197 @@
           "display_name",
           "issuer",
           "client_id"
+        ]
+      },
+      "CustomAttribute": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string",
+            "maxLength": 1024
+          },
+          "syntax": {
+            "type": "string",
+            "enum": [
+              "string",
+              "integer",
+              "boolean",
+              "uuid"
+            ]
+          },
+          "multivalue": {
+            "type": "boolean",
+            "default": false
+          },
+          "max_length": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4096,
+            "default": 1024
+          },
+          "max_items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 64,
+            "default": 32
+          }
+        },
+        "required": [
+          "description",
+          "syntax"
+        ]
+      },
+      "CustomClass": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string",
+            "maxLength": 1024
+          },
+          "base": {
+            "type": "string",
+            "enum": [
+              "person",
+              "group",
+              "service"
+            ]
+          },
+          "attributes": {
+            "type": "array",
+            "maxItems": 64,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^x_[a-z][a-z0-9_]{0,61}$",
+              "maxLength": 64
+            },
+            "minItems": 1
+          },
+          "required": {
+            "type": "array",
+            "maxItems": 64,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^x_[a-z][a-z0-9_]{0,61}$",
+              "maxLength": 64
+            }
+          }
+        },
+        "required": [
+          "description",
+          "base",
+          "attributes"
+        ]
+      },
+      "CustomAccessTarget": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "person",
+              "group",
+              "service"
+            ]
+          },
+          "entries": {
+            "type": "array",
+            "maxItems": 128,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "memberof": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "CustomAccessProfile": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string",
+            "maxLength": 1024
+          },
+          "receiver": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "target": {
+            "$ref": "#/components/schemas/CustomAccessTarget"
+          },
+          "read": {
+            "type": "array",
+            "maxItems": 64,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^x_[a-z][a-z0-9_]{0,61}$",
+              "maxLength": 64
+            }
+          },
+          "write": {
+            "type": "array",
+            "maxItems": 64,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^x_[a-z][a-z0-9_]{0,61}$",
+              "maxLength": 64
+            }
+          },
+          "assign_classes": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "description",
+          "receiver",
+          "target"
+        ]
+      },
+      "ExtensionPatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "classes": {
+            "type": "array",
+            "maxItems": 16,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^x_[a-z][a-z0-9_]{0,61}$",
+              "maxLength": 64
+            }
+          },
+          "attributes": {
+            "type": "object",
+            "maxProperties": 64,
+            "additionalProperties": true,
+            "description": "Typed custom fields; null removes, omitted values are preserved. No built-in attributes."
+          }
+        },
+        "required": [
+          "revision"
         ]
       },
       "OAuthConfig": {

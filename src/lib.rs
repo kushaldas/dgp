@@ -51,3 +51,6 @@ pub mod outbound;
 
 /// Explicit inbound OpenID provider trust and subject-bound credentials.
 pub mod federation;
+
+/// Typed auxiliary fields and live attribute-scoped access profiles.
+pub mod extensions;

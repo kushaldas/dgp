@@ -188,3 +188,11 @@ scopes. Review source read permissions and require force-refresh after changing
 mapping configuration. MFA/passkey policy still blocks this single-factor
 credential, and ordinary local password edits enforce a 15-character floor and
 mandatory breach/strength checks.
+
+Custom auxiliary fields
+-----------------------
+
+Source-owned entries require an explicit ``custom_attributes`` yield before local
+auxiliary classes or values can be changed. The database enforces this alongside
+other source-owned fields. Current SCIM worker mappings do not import custom
+extension values. See :doc:`../admin/custom-schema` for the separate typed API.

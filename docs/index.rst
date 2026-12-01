@@ -32,6 +32,7 @@ using the complete :doc:`reference/http-api`.
    admin/deployment
    admin/directory
    admin/access-policy
+   admin/custom-schema
    admin/service-accounts
    admin/credentials
    admin/mail

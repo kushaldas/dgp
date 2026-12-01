@@ -52,3 +52,5 @@ Decisions
 * :download:`0037: Structured CLI operations and atomic name deltas <../adr/0037-structured-cli-and-atomic-name-deltas.md>`
 
 * :download:`0038: Explicit inbound federation <../adr/0038-inbound-federation.md>`
+
+* :download:`0039: Custom schema and attribute grants <../adr/0039-custom-schema-and-attribute-grants.md>`

@@ -32,6 +32,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261201_000021_legacy_primary_passwords::Migration),
             Box::new(m20261201_000022_oauth_device::Migration),
             Box::new(m20261201_000023_inbound_federation::Migration),
+            Box::new(m20261201_000024_custom_extensions::Migration),
         ]
     }
 }
@@ -666,6 +667,35 @@ mod m20261201_000023_inbound_federation {
         async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
             Err(DbErr::Custom(
                 "inbound trust migrations are irreversible".into(),
+            ))
+        }
+    }
+}
+
+/// Typed auxiliary schema and source-owned entry extension values.
+mod m20261201_000024_custom_extensions {
+    use super::*;
+    /// Register custom definitions without changing built-in identity fields.
+    pub struct Migration;
+    impl MigrationName for Migration {
+        fn name(&self) -> &str {
+            "m20261201_000024_custom_extensions"
+        }
+    }
+    #[async_trait::async_trait]
+    impl MigrationTrait for Migration {
+        async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+            manager
+                .get_connection()
+                .execute_unprepared(include_str!(
+                    "../migrations/0024_custom_directory_extensions.sql"
+                ))
+                .await?;
+            Ok(())
+        }
+        async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+            Err(DbErr::Custom(
+                "custom schema migrations are irreversible".into(),
             ))
         }
     }

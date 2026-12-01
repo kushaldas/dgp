@@ -1326,3 +1326,47 @@ and UserInfo subject are checked. Local authority is rechecked after remote call
 Step-up binds the original session/credential and requires fresh signed auth_time.
 External proof satisfies only policy `any`; remote roles/MFA claims confer nothing.
 Provider logout does not automatically revoke DGP sessions.
+
+## Custom auxiliary schema and access profiles
+
+`GET/POST /api/v1/schema/attributes` and `/schema/classes`, plus
+`GET/PUT/DELETE /api/v1/schema/{attributes|classes}/{name}`, manage auxiliary
+definitions. Reads require a live authenticated principal; writes require elevated
+`idm_schema_admins`. Names match `x_[a-z][a-z0-9_]*`, at most 64 bytes. Creation
+takes `{name,config}`, replacement `{revision,config}`, deletion query `revision`.
+Maximum active definitions: 256 attributes, 64 classes. Deleted names remain reserved.
+
+Attribute config has description (1024 bytes), syntax string/integer/boolean/uuid,
+optional multivalue=false, max_length=1024 (1..4096 bytes) and max_items=32 (1..64).
+Integer is signed 64-bit, strings reject controls, arrays are nonempty and unique.
+Class config has description, base person/group/service, attributes (1..64 registered
+names) and optional required subset. Schema updates validate existing values,
+including recycled records. Deletion rejects retained data or dependent classes
+and profiles. GIN indexes maintain class and attribute dependency lookups.
+Authenticated `/api/v1/schema` also includes the current auxiliary JSON Schemas.
+
+`GET/POST /api/v1/system/access-controls` and `GET/PUT/DELETE .../{name}` use the
+same definition envelope, with `idm_access_control_admins` required for reads and
+elevated writes. Maximum 128 active profiles. Config: description, receiver group
+UUID, target `{kind,entries?:UUID[],memberof?:UUID}`, read/write attribute-name
+sets and assign_classes=false. Up to 128 explicit targets and 64 fields per grant.
+Target conditions combine with AND; matching profile grants combine with union.
+Groups bind stable UUIDs and current transitive membership. Service-token issued
+group ceilings apply. Custom grants never cross the high-privilege target boundary.
+
+`GET/PATCH /api/v1/entries/{id}/extensions` accesses values through one live grant
+evaluator. Default entry administrators and existing permitted group/service managers
+retain access; sensitive groups require access-control administration. Schema
+authority alone grants none. PATCH takes `{revision,classes?,attributes?}`. Extension
+revision starts at zero and is independent of entry metadata revision. Supplied
+classes replace the set; omitted fields survive, null removes values, and all
+resulting values/required fields validate atomically. Limits: 16 classes, 64 fields,
+16 KiB serialized attributes plus the normal request cap. Writes require a live
+write window and source-owned entries must yield `custom_attributes`, enforced
+by the database trigger. Responses contain uuid, revision, classes and only
+readable attributes; write-only values are never echoed. No applicable grant is
+403; stale revision 409; invalid schema/dependency 400. These permissions apply to
+auxiliary values only, not built-in identity/credential/group operations. Values
+are not exposed through LDAP, OAuth claims, anonymous projections or ordinary
+metadata exports. Deleted entries retain their auxiliary data but cannot be read
+until revived. Audit records omit data values.

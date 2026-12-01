@@ -23,7 +23,7 @@ Implemented feature areas
      - Recycle expansion is deferred.
    * - 02 Groups
      - Nested/automatic groups, cycle checks, roles, delegation and protected privileged ancestry.
-     - Custom access profiles are separate work.
+     - Auxiliary data grants follow live membership.
    * - 03 Credentials
      - Staged passkeys/MFA, edits/recovery, attestation, application/Unix/RADIUS/SSH/certificate credentials, breach tooling and portable machine hash imports.
      - Primary legacy import and source transfer retain single-factor assurance; portable TPM-hash transfer is not supported.
@@ -35,7 +35,7 @@ Implemented feature areas
      - Policy does not imply unimplemented credential types.
    * - 06 Access
      - Built-in capabilities, PII/mail projections and separate administration silos.
-     - Custom profiles/schema mutation pending.
+     - Typed auxiliary schema and field profiles are implemented; built-in operations retain fixed capabilities.
    * - 07 Services
      - Owned accounts, issued role ceilings, revocable tokens, generated HTTP passwords and service OAuth grants.
      - No interactive service login.

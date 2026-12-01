@@ -222,3 +222,17 @@ Creation and replacement read complete JSON configuration files; private
 person to an exact external subject, prompted privately or supplied through an
 owner-only ``--subject-file``. ``PROVIDER`` accepts its name or UUID. Browser
 federation is documented in :doc:`../integrations/oidc`.
+
+Custom directory schema
+-----------------------
+
+``schema attribute`` and ``schema class`` accept ``create``, ``update`` and
+``delete`` for namespaced auxiliary definitions. Create/update read JSON files;
+update/delete require the previously observed ``--revision``.
+``system access-control`` provides the corresponding profile commands.
+
+``person|group|service-account extensions show ENTRY`` reads the caller's permitted
+fields. ``extensions patch ENTRY FILE --revision N`` changes supplied fields and
+optional class assignments using the separate extension revision. The patch file
+omits revision; null removes a value and omitted keys are preserved. Full examples
+and permission rules are in :doc:`../admin/custom-schema`.

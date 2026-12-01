@@ -44,8 +44,15 @@ async fn init() -> HttpResponse {
         .body(include_str!("../web/docs-init.js"))
 }
 /// Authenticated schema inspection describes only the supported structured entries.
-pub async fn inspect(_: Operator) -> Result<HttpResponse, ApiError> {
+pub async fn inspect(
+    actor: Operator,
+    state: web::Data<crate::api::AppState>,
+) -> Result<HttpResponse, ApiError> {
     let schema: serde_json::Value = serde_json::from_str(include_str!("../docs/openapi.json"))
         .map_err(|_| ApiError::Unavailable)?;
-    Ok(HttpResponse::Ok().json(&schema["components"]["schemas"]))
+    actor.access(&state.db).await?;
+    let mut definitions = schema["components"]["schemas"].clone();
+    let fields = definitions.as_object_mut().ok_or(ApiError::Unavailable)?;
+    fields.extend(crate::extensions::inspect(&state.db).await?);
+    Ok(HttpResponse::Ok().json(definitions))
 }

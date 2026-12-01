@@ -13,8 +13,9 @@ emergency credentials without using them for routine work.
 Roles require current membership. Interactive writes also require a live write
 window. Service tokens are additionally bounded by their issued role ceiling.
 Entry ownership and source-yield rules can further restrict a role's operation.
-Custom access-control profiles and writable custom schema definitions remain
-pending; the implemented capability system uses the built-in groups.
+Custom access profiles grant selected auxiliary attribute permissions; see
+:doc:`custom-schema`. Built-in identity, credential and integration operations keep
+their dedicated capability groups.
 
 Common capabilities
 -------------------
@@ -38,7 +39,9 @@ Common capabilities
    * - ``idm_group_admins``
      - Manage groups.
    * - ``idm_access_control_admins``
-     - Protected delegation/manager changes.
+     - Protected delegation/manager changes and custom auxiliary access profiles.
+   * - ``idm_schema_admins``
+     - Define typed auxiliary attributes/classes; grants no value access.
    * - ``idm_account_policy_admins``
      - Manage group policy contributions.
    * - ``idm_service_account_admins``

@@ -93,3 +93,11 @@ subject/cookie binding, invalid claims and signatures, concurrent callbacks, liv
 authority withdrawal during outbound calls, fresh step-up, source ownership,
 persistent limits, private CLI inputs, experimental enrollment and downstream
 browser OAuth continuation. No provider token or user secret is a test artifact.
+
+Custom directory acceptance
+---------------------------
+
+``tests/test_extensions.py`` covers typed auxiliary fields, class dependencies,
+transactional revisions, live field projections, separated schema/profile/data
+authority, protected groups, source-owned fields, service-token ceilings,
+recycled-record validation and structured CLI operations against PostgreSQL.

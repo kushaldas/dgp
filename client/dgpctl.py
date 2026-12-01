@@ -149,6 +149,12 @@ def parser():
     attributes = catalog.add_parser('attribute').add_subparsers(dest='operation', required=True)
     attributes.add_parser('search').add_argument('prefix')
     attributes.add_parser('list').set_defaults(prefix='')
+    attributes.add_parser('get').add_argument('entry')
+    for commands in [classes, attributes]:
+        for operation in ['create','update','delete']:
+            command = commands.add_parser(operation); command.add_argument('entry')
+            if operation != 'delete': command.add_argument('config_file')
+            if operation != 'create': command.add_argument('--revision', type=int, required=True)
     self_commands = sub.add_parser('self').add_subparsers(dest='action', required=True)
     self_commands.add_parser('whoami')
     identify=self_commands.add_parser('identify-user').add_subparsers(dest='operation',required=True)
@@ -164,6 +170,9 @@ def parser():
     for entity in ['person', 'group', 'service-account']:
         commands = sub.add_parser(entity).add_subparsers(dest='action', required=True)
         commands.add_parser('list')
+        extensions = commands.add_parser('extensions').add_subparsers(dest='operation', required=True)
+        extensions.add_parser('show').add_argument('entry')
+        command = extensions.add_parser('patch'); command.add_argument('entry'); command.add_argument('config_file'); command.add_argument('--revision', type=int, required=True)
         for action in ['get', 'delete']:
             commands.add_parser(action).add_argument('entry')
         edit = commands.add_parser('update'); edit.add_argument('entry'); edit.add_argument('--revision', type=int)
@@ -263,6 +272,12 @@ def parser():
     raw.add_argument('method', choices=['GET', 'POST', 'PUT', 'PATCH', 'DELETE']); raw.add_argument('path'); raw.add_argument('--data-file', help='JSON file, or - for stdin')
     graph = sub.add_parser('graph'); graph.add_argument('format', choices=['mermaid', 'graphviz']); graph.add_argument('classes', nargs='*', help='Optional group, person and service-account classes')
     schema = sub.add_parser('system').add_subparsers(dest='action', required=True)
+    profiles = schema.add_parser('access-control').add_subparsers(dest='operation', required=True)
+    profiles.add_parser('list')
+    for operation in ['get','create','update','delete']:
+        command = profiles.add_parser(operation); command.add_argument('entry')
+        if operation in ['create','update']: command.add_argument('config_file')
+        if operation in ['update','delete']: command.add_argument('--revision', type=int, required=True)
     features = schema.add_parser('feature').add_subparsers(dest='operation', required=True)
     features.add_parser('list')
     for operation in ['enable', 'disable']:
@@ -565,6 +580,25 @@ def anonymous_command(client, args):
     raise ApiError('Anonymous selection supports login, self whoami, person/group reads, POSIX show, and raw public GET only.')
 
 
+def bounded_json(path):
+    """Bound administrative JSON before decoding or sending it to the directory."""
+    with open(path,'rb') as stream: raw=stream.read(16385)
+    if len(raw)>16384: raise ApiError('Configuration exceeds 16384 bytes.')
+    try: return json.loads(raw)
+    except (ValueError,UnicodeDecodeError) as error: raise ApiError('Configuration must contain valid JSON.') from error
+
+
+def definition_command(client,args,base):
+    """Preserve caller-observed revisions; never fetch a new revision before writing."""
+    if args.operation == 'list': return client.request('GET',base)
+    target=base+'/'+quote(args.entry,safe='')
+    if args.operation == 'get': return client.request('GET',target)
+    if args.operation == 'delete': return client.request('DELETE',target+'?revision='+str(args.revision))
+    config=bounded_json(args.config_file)
+    if args.operation == 'create': return client.request('POST',base,{'name':args.entry,'config':config})
+    return client.request('PUT',target,{'revision':args.revision,'config':config})
+
+
 def main(argv=None):
     """Execute a single operation; never print cached credentials in normal output."""
     # Global options are accepted before or after structured subcommands.
@@ -656,6 +690,9 @@ def main(argv=None):
             else: result = client.request('DELETE', base + '/' + str(UUID(args.credential)))
         emit(result, args.output); return
     if args.command == 'schema':
+        endpoint = '/api/v1/schema/' + ('classes' if args.action == 'class' else 'attributes')
+        if args.operation in ('create','update','delete') or (args.operation == 'get' and args.entry.startswith('x_')):
+            emit(definition_command(client,args,endpoint),args.output);return
         definitions = client.request('GET', '/api/v1/schema')
         if args.action == 'class':
             if args.operation == 'list': result = [{'name':name, 'schema':value} for name,value in sorted(definitions.items())]
@@ -663,10 +700,17 @@ def main(argv=None):
                 if args.entry not in definitions: raise ApiError('Schema type not found.', 404)
                 result = {'name':args.entry,'schema':definitions[args.entry]}
         else:
-            result = [{'class':name,'attribute':attribute,'schema':value} for name,definition in sorted(definitions.items()) for attribute,value in sorted(definition.get('properties',{}).items()) if attribute.casefold().startswith(args.prefix.casefold())]
+            if args.operation == 'get':
+                result = [{'class':name,'attribute':attribute,'schema':value} for name,definition in sorted(definitions.items()) for attribute,value in sorted(definition.get('properties',{}).items()) if attribute == args.entry]
+                if not result: raise ApiError('Schema attribute not found.',404)
+            else:
+                result = [{'class':name,'attribute':attribute,'schema':value} for name,definition in sorted(definitions.items()) for attribute,value in sorted(definition.get('properties',{}).items()) if attribute.casefold().startswith(args.prefix.casefold())]
+                # Include unattached custom attributes as well as fields on classes.
+                result += [{'class':None,'attribute':value['name'],'schema':value['config']} for value in client.request('GET',endpoint) if value['name'].casefold().startswith(args.prefix.casefold())]
         emit(result,args.output);return
     if args.command == 'system':
-        if args.action == 'feature': result = feature_command(client, args)
+        if args.action == 'access-control': result = definition_command(client,args,'/api/v1/system/access-controls')
+        elif args.action == 'feature': result = feature_command(client, args)
         elif args.action in ('download-schema','api'): result = client.request('GET','/openapi.json')
         elif args.action == 'badlist':
             if args.operation == 'show':
@@ -799,6 +843,14 @@ def main(argv=None):
         args.entry = current_session['person']
     item = resolve(client, collection, args.entry)
     target = base + '/' + item['uuid']
+    if args.action == 'extensions':
+        endpoint = '/api/v1/entries/' + item['uuid'] + '/extensions'
+        if args.operation == 'show': result = client.request('GET',endpoint)
+        else:
+            body = bounded_json(args.config_file)
+            if not isinstance(body,dict) or 'revision' in body: raise ApiError('Patch file must be an object without revision; supply --revision explicitly.')
+            result = client.request('PATCH',endpoint,dict(body,revision=args.revision))
+        emit(result,args.output);return
     if args.action == 'session':
         endpoint = target + '/sessions'
         result = client.request('GET', endpoint) if args.operation == 'status' else client.request('DELETE', endpoint + '/' + str(UUID(args.session_id)))

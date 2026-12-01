@@ -97,6 +97,23 @@ route('/service-accounts/{id}/tokens','get','List owned service token metadata')
 route('/service-accounts/{id}/tokens','post','Issue an owned service token',obj({'label':text,'expires_at':nullable_date,'readwrite':{'type':'boolean','default':False},'compact':{'type':'boolean','default':False}},['label']),status='201')
 route('/service-accounts/{id}/tokens/{token}','delete','Revoke one owned service token',status='204')
 route('/schema','get','Inspect supported entry attribute schemas')
+custom_name={'type':'string','pattern':'^x_[a-z][a-z0-9_]{0,61}$','maxLength':64}
+custom_names={'type':'array','maxItems':64,'uniqueItems':True,'items':custom_name}
+schemas['CustomAttribute']=obj({'description':{'type':'string','maxLength':1024},'syntax':{'type':'string','enum':['string','integer','boolean','uuid']},'multivalue':{'type':'boolean','default':False},'max_length':{'type':'integer','minimum':1,'maximum':4096,'default':1024},'max_items':{'type':'integer','minimum':1,'maximum':64,'default':32}},['description','syntax'])
+schemas['CustomClass']=obj({'description':{'type':'string','maxLength':1024},'base':{'type':'string','enum':['person','group','service']},'attributes':{**custom_names,'minItems':1},'required':custom_names},['description','base','attributes'])
+schemas['CustomAccessTarget']=obj({'kind':{'type':'string','enum':['person','group','service']},'entries':{'type':'array','maxItems':128,'uniqueItems':True,'items':uuid},'memberof':{'type':['string','null'],'format':'uuid'}},['kind'])
+schemas['CustomAccessProfile']=obj({'description':{'type':'string','maxLength':1024},'receiver':uuid,'target':{'$ref':'#/components/schemas/CustomAccessTarget'},'read':custom_names,'write':custom_names,'assign_classes':{'type':'boolean','default':False}},['description','receiver','target'])
+for base,kind,schema_type,role in [('/schema/attributes','attribute','CustomAttribute','idm_schema_admins'),('/schema/classes','class','CustomClass','idm_schema_admins'),('/system/access-controls','profile','CustomAccessProfile','idm_access_control_admins')]:
+ config={'$ref':'#/components/schemas/'+schema_type}
+ route(base,'get','Inspect active custom '+kind+' definitions'+('; access-control administrator required' if kind=='profile' else ''))
+ route(base,'post','Create custom '+kind+'; elevated '+role+' required',obj({'name':custom_name,'config':config},['name','config']),status='201')
+ route(base+'/{name}','get','Inspect custom '+kind+' and its revision')
+ route(base+'/{name}','put','Replace custom '+kind+' after validating dependencies and stored values',obj({'revision':{'type':'integer','minimum':1},'config':config},['revision','config']))
+ route(base+'/{name}','delete','Delete unused custom '+kind+'; names remain reserved',revision=True,status='204')
+schemas['ExtensionPatch']=obj({'revision':{'type':'integer','minimum':0},'classes':{'type':'array','maxItems':16,'uniqueItems':True,'items':custom_name},'attributes':{'type':'object','maxProperties':64,'additionalProperties':True,'description':'Typed custom fields; null removes, omitted values are preserved. No built-in attributes.'}},['revision'])
+route('/entries/{id}/extensions','get','Project only currently readable auxiliary attributes and their shared extension revision')
+route('/entries/{id}/extensions','patch','Atomically patch classes and attributes under live grants, source ownership and separate revision','ExtensionPatch')
+
 route('/system/domain','get','Inspect domain configuration')
 route('/system/domain','put','Replace domain settings',obj({'display_name':text,'allow_easter_eggs':{'type':'boolean'},'hmac_name_feature':{'type':'boolean'},'revision':{'type':'integer'}},['display_name','revision']))
 route('/system/denied-names','get','List denied and intrinsic reserved names')

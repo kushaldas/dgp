@@ -31,6 +31,7 @@ const ATTRIBUTES: &[&str] = &[
     "application_passwords",
     "radius_secret",
     "certificates",
+    "custom_attributes",
 ];
 /// Register source administration under the ordinary authenticated API.
 pub fn configure(routes: &mut web::ServiceConfig) {
