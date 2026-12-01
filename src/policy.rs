@@ -16,7 +16,7 @@ pub struct Policy {
     pub password_minimum_length: Option<u32>,
     /// Required credential strength.
     pub credential_type_minimum: Option<CredentialClass>,
-    /// Allowed attestation model identifiers; empty means none permitted.
+    /// Approved attestation trust profile names; empty means no passkeys permitted.
     pub webauthn_attestation_ca_list: Option<BTreeSet<String>>,
     /// Maximum entries returned by a directory search.
     pub limit_search_max_results: Option<u32>,

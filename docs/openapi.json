@@ -7971,6 +7971,68 @@
           }
         ]
       }
+    },
+    "/api/v1/credential-updates/current/password-feedback": {
+      "post": {
+        "summary": "Private account-scoped password guidance without staging; limited to 30 previews per minute",
+        "operationId": "post__api_v1_credential_updates_current_password_feedback",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "credential-updates"
+        ],
+        "security": [
+          {
+            "credentialUpdate": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "password": {
+                    "type": "string",
+                    "writeOnly": true
+                  },
+                  "purpose": {
+                    "type": "string",
+                    "enum": [
+                      "primary",
+                      "unix"
+                    ]
+                  }
+                },
+                "required": [
+                  "password",
+                  "purpose"
+                ]
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {

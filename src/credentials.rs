@@ -1,6 +1,7 @@
 //! Transactional credential enrollment and recovery with single-use invitations.
 
 mod changes;
+mod strength;
 
 use crate::{api::AppState, auth::Operator, error::ApiError, groups, security, sql};
 use chrono::{DateTime, Duration, Utc};
@@ -50,6 +51,10 @@ pub fn configure(routes: &mut web::ServiceConfig) {
         .route("/credential-updates", web::post().to(start_reset))
         .route("/credential-updates/current", web::get().to(update_status))
         .route("/credential-updates/current", web::delete().to(cancel))
+        .route(
+            "/credential-updates/current/password-feedback",
+            web::post().to(strength::preview),
+        )
         .route(
             "/credential-updates/current/mfa/start",
             web::post().to(mfa_start),
@@ -508,49 +513,9 @@ pub(crate) async fn check_password(
     password: &str,
     floor: u32,
 ) -> Result<(), ApiError> {
-    let digest = ring::digest::digest(&ring::digest::SHA256, password.as_bytes());
-    let hash = digest
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
-    if sql::one(
-        tx,
-        "SELECT hash FROM breached_password WHERE hash=$1",
-        vec![hash.into()],
-    )
-    .await?
-    .is_some()
-    {
-        return Err(ApiError::Invalid(
-            "password appears in the mandatory exposed-password list; choose a different password",
-        ));
-    }
-    let policy = groups::effective_policy(tx, person).await?;
-    let length = password.chars().count();
-    if length < policy.password_minimum_length.max(floor) as usize || length > 128 {
-        return Err(ApiError::Invalid(
-            "password must meet account minimum, credential-specific floor and at most 128 characters",
-        ));
-    }
-    let row = sql::one(
-        tx,
-        "SELECT name,display_name,mail FROM dgp_live_account WHERE id=$1",
-        vec![person.into()],
-    )
-    .await?
-    .ok_or(ApiError::NotFound)?;
-    let name: String = row.try_get("", "name")?;
-    let display: String = row.try_get("", "display_name")?;
-    let mail: Value = row.try_get("", "mail")?;
-    let mut inputs = vec![name.as_str(), display.as_str()];
-    if let Some(addresses) = mail.as_array() {
-        inputs.extend(addresses.iter().filter_map(Value::as_str));
-    }
-    if zxcvbn::zxcvbn(password, &inputs).score() < zxcvbn::Score::Three {
-        return Err(ApiError::Invalid(
-            "password is too predictable; use several unrelated words or a generated password",
-        ));
+    let report = strength::assess(tx, person, password, floor).await?;
+    if let Some(reason) = report.reason {
+        return Err(ApiError::Invalid(reason.message()));
     }
     Ok(())
 }

@@ -334,12 +334,16 @@ def credential_editor(client, person=None):
     base='/api/v1/credential-updates/current'
     def request(method='GET',suffix='',data=None):
         return client.request(method,base+suffix,data,edit_token=edit)
-    print('Changes are staged. Commands: status, label, password, recovery, revoke-recovery, remove, mfa, unix-password, remove-unix-password, ssh, remove-ssh, commit, cancel.')
+    print('Changes are staged. Commands: status, strength, label, password, recovery, revoke-recovery, remove, mfa, unix-password, remove-unix-password, ssh, remove-ssh, commit, cancel.')
     try:
         while True:
             command=input('credential update> ').strip()
             try:
                 if command in ('status','?','help'):emit(request(),'json')
+                elif command=='strength':
+                    purpose=input('Password purpose [primary/unix]: ').strip()
+                    if purpose not in ('primary','unix'):raise ApiError('Use primary or unix.')
+                    emit(request('POST','/password-feedback',{'password':getpass.getpass('Password to check: '),'purpose':purpose}),'json')
                 elif command in ('label','password','recovery','revoke-recovery','remove'):
                     credential=str(UUID(input('Credential UUID: ').strip()))
                     body={'credential':credential}

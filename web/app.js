@@ -131,6 +131,7 @@ function credentialControls(item, mutable) {
   button('Stage label', async () => { await api('/credential-updates/current/label','PUT',{credential:item.uuid,label:name.value},true); await refreshEdits(); });
   if(item.kind==='mfa') {
     const password=field('Replacement password','password');
+    attachPasswordFeedback(password, 'primary');
     button('Stage password', async () => { await api('/credential-updates/current/password','PUT',{credential:item.uuid,password:password.value},true); password.value=''; await refreshEdits(); });
     button('Generate recovery codes', async () => { const result=await api('/credential-updates/current/recovery-codes','POST',{credential:item.uuid},true); $('recovery-values').textContent=result.recovery_codes.join('\n'); $('recovery-codes').hidden=false; await refreshEdits(); });
     button('Revoke recovery codes', async () => { await api('/credential-updates/current/recovery-codes','DELETE',{credential:item.uuid},true); $('recovery-values').textContent=''; $('recovery-codes').hidden=true; await refreshEdits(); });
@@ -169,10 +170,10 @@ $('edit-credentials').onclick = action(async () => {
   const result = await api('/persons/' + session.person + '/credential-updates', 'POST'); await editor(result.token);
 });
 $('ssh-form').onsubmit = action(async () => { await api('/credential-updates/current/ssh', 'PUT', {label:$('ssh-label').value, public_key:$('ssh-public-key').value}, true); $('ssh-public-key').value = ''; await refreshEdits(); });
-$('unix-password-form').onsubmit = action(async () => { await api('/credential-updates/current/unix-password', 'PUT', {password:$('unix-password').value}, true); $('unix-password').value = ''; await refreshEdits(); });
+$('unix-password-form').onsubmit = action(async () => { await api('/credential-updates/current/unix-password', 'PUT', {password:$('unix-password').value}, true); $('unix-password').value = ''; $('unix-password-feedback').textContent = ''; await refreshEdits(); });
 $('remove-unix-password').onclick = action(async () => { await api('/credential-updates/current/unix-password', 'PUT', {password:null}, true); await refreshEdits(); });
 $('passkey-form').onsubmit = action(async () => { const challenge = await api('/credential-updates/current/passkey/start', 'POST', { label: $('passkey-label').value, attested: $('passkey-attested').checked }, true); dirty = true; const response = await registerPasskey(challenge); await api('/credential-updates/current/passkey/finish', 'POST', response, true); await refreshEdits(); });
-$('mfa-form').onsubmit = action(async () => { const result = await api('/credential-updates/current/mfa/start', 'POST', { label: $('mfa-label').value, password: $('new-password').value }, true); $('new-password').value = ''; $('totp-secret').textContent = result.secret; $('totp-uri').href = result.uri; $('totp-setup').hidden = false; await refreshEdits(); });
+$('mfa-form').onsubmit = action(async () => { const result = await api('/credential-updates/current/mfa/start', 'POST', { label: $('mfa-label').value, password: $('new-password').value }, true); $('new-password').value = ''; $('new-password-feedback').textContent = ''; $('totp-secret').textContent = result.secret; $('totp-uri').href = result.uri; $('totp-setup').hidden = false; await refreshEdits(); });
 $('totp-proof').onsubmit = action(async () => { const result = await api('/credential-updates/current/mfa/finish', 'POST', { code: $('enroll-code').value.trim() }, true); $('enroll-code').value = ''; $('totp-setup').hidden = true; $('totp-secret').textContent = ''; $('totp-uri').removeAttribute('href'); $('recovery-values').textContent = result.recovery_codes.join('\n'); $('recovery-codes').hidden = false; await refreshEdits(); });
 $('commit').onclick = action(async () => { const result=await api('/credential-updates/current/commit', 'POST', undefined, true); dirty = false; editToken = null; $('recovery-values').textContent = ''; $('recovery-codes').hidden = true; if (result.reauth_required) { session=null; profile=null; $('navigation').hidden=true; reauth=false; loginStep='name'; $('username').disabled=false; $('credential-choice').hidden=true; $('otp-step').hidden=true; $('password-step').hidden=true; $('login-submit').textContent='Continue'; } if (session) await signedIn(); else show('signin'); inform('Credentials saved. You can now sign in.'); });
 $('cancel-edit').onclick = action(async () => { await api('/credential-updates/current', 'DELETE', undefined, true); dirty = false; editToken = null; $('recovery-values').textContent = ''; $('recovery-codes').hidden = true; if (session) await view('credentials'); else show('reset'); inform('Changes cancelled.'); });
@@ -374,3 +375,34 @@ $('admin-delete').onclick=action(async()=>{
 });
 
 $('admin-reload-entry').onclick=action(async()=>{if(adminEntry)await adminOpen(adminEntry);});
+
+// Advisory previews use the same server policy as enrollment; secrets stay in memory.
+let feedbackId = 0;
+function attachPasswordFeedback(input, purpose) {
+  const advice = document.createElement('small');
+  advice.id = input.id ? input.id + '-feedback' : 'password-feedback-' + (++feedbackId);
+  advice.setAttribute('aria-live', 'polite');
+  input.setAttribute('aria-describedby', [input.getAttribute('aria-describedby'), advice.id].filter(Boolean).join(' '));
+  input.after(advice);
+  let timer, sequence = 0;
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    const generation = ++sequence, value = input.value, capability = editToken;
+    advice.textContent = '';
+    if (!value || !capability) return;
+    if ([...value].length > 128) { advice.textContent = 'Use at most 128 characters.'; return; }
+    timer = setTimeout(async () => {
+      if (capability !== editToken || !input.isConnected || input.value !== value) return;
+      try {
+        const report = await api('/credential-updates/current/password-feedback', 'POST', {password:value,purpose}, true);
+        if (generation !== sequence || capability !== editToken || !input.isConnected || input.value !== value) return;
+        advice.textContent = report.valid ? 'This password meets the current requirements.' : [report.warning, ...report.suggestions].filter(Boolean).join(' ');
+      } catch (error) {
+        if (generation === sequence && capability === editToken && input.isConnected && input.value === value)
+          advice.textContent = error.message;
+      }
+    }, 400);
+  });
+}
+attachPasswordFeedback($('new-password'), 'primary');
+attachPasswordFeedback($('unix-password'), 'unix');

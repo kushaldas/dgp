@@ -900,3 +900,23 @@ the credential, and an unusable key cannot satisfy credential commit policy.
 CLI: `system attestation list|get NAME|create NAME TRUST.json|update NAME TRUST.json
 --revision N|delete NAME --revision N`. Updates/deletes require the original
 revision explicitly. `tooling/README.md` documents verified feed preparation.
+
+
+### Private password-strength feedback
+
+`POST /api/v1/credential-updates/current/password-feedback` requires the existing
+`X-DGP-Credential-Update` capability and `{password,purpose}` with purpose
+`primary` or `unix`. It evaluates current account policy, mandatory breach lists
+and the same account-aware estimator used by credential mutations. The response
+contains `valid`, `minimum_length`, `maximum_length` (128), nullable `score`
+(0..4), nullable `reason` (`length`, `exposed`, `predictable`), nullable `warning`
+and constructive `suggestions`. Weak passwords return 200 with `valid:false`.
+No password, matched fragment, guess list or credential material is returned or
+saved. A preview never stages a change or substitutes for validation on mutation.
+
+Source ownership and device invitation limits apply. Expired/cancelled edit
+capabilities return 401. Thirty previews per account per minute are allowed;
+additional previews return 429 with `Retry-After: 60`, and starting a replacement
+edit does not reset that quota. Only account UUID, window start and count are
+stored. The portal debounces previews and discards stale responses. The
+interactive credential CLI exposes `strength` with a private password prompt.

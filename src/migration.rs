@@ -26,6 +26,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261201_000015_credential_changes::Migration),
             Box::new(m20261201_000016_identify::Migration),
             Box::new(m20261201_000017_attestation::Migration),
+            Box::new(m20261201_000018_password_feedback::Migration),
         ]
     }
 }
@@ -494,6 +495,33 @@ mod m20261201_000017_attestation {
         async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
             Err(DbErr::Custom(
                 "attestation migrations are irreversible".into(),
+            ))
+        }
+    }
+}
+
+/// Bounded account-scoped password preview usage without retaining submitted secrets.
+mod m20261201_000018_password_feedback {
+    use super::*;
+    /// Register a persistent quota across replacement edit capabilities.
+    pub struct Migration;
+    impl MigrationName for Migration {
+        fn name(&self) -> &str {
+            "m20261201_000018_password_feedback"
+        }
+    }
+    #[async_trait::async_trait]
+    impl MigrationTrait for Migration {
+        async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+            manager
+                .get_connection()
+                .execute_unprepared(include_str!("../migrations/0018_password_feedback.sql"))
+                .await?;
+            Ok(())
+        }
+        async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+            Err(DbErr::Custom(
+                "password preview migrations are irreversible".into(),
             ))
         }
     }
