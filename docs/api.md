@@ -870,3 +870,33 @@ Forms submit the originally displayed revision. A stale save fails with `409`;
 **Reload entry** explicitly obtains a fresh snapshot. Deletion requires the exact
 entry name and current revision. Source-managed fields remain subject to the same
 server-side ownership guards as direct API writes.
+
+### Attested passkeys and manufacturer trust
+
+`GET /api/v1/system/attestation` lists active profile UUID/name/revision metadata.
+`POST` accepts `{name,trust}` where `trust` is the canonical CA/model JSON from
+`fido-mds-tool query --output-cert-roots`. `GET /{name}` includes the public trust
+document; `PUT /{name}` accepts `{revision,trust}`; `DELETE /{name}?revision=N`
+withdraws the profile. Reads require `system_admins`; writes also require a live
+write window. Stale writes return 409. Imports are bounded to 1 MiB, 64 CAs and
+4096 models per profile, with at most 64 active profiles. Root fingerprints,
+CA constraints and model maps are checked. Removed names cannot be reused.
+
+Group policy `webauthn_attestation_ca_list` contains approved profile names.
+Absent/null permits ordinary passkeys; an explicit list requires attestation
+for passkeys regardless of the credential-strength minimum. Policy lists
+intersect. Empty or unresolved lists deny passkeys. MFA remains usable if its
+strength meets the independent minimum. Attested keys always require current
+approved trust, even without a profile restriction.
+
+`POST /credential-updates/current/passkey/start` adds optional `attested: true`
+to its existing `{label}` body. Server policy can require attestation regardless
+of the flag. The finish endpoint and browser WebAuthn response format are
+unchanged. Edit status adds `attestation_required` and `attestation_available`.
+Every finish/commit/login/session evaluation checks current certificate and
+model trust. Removing a model invalidates existing sessions without deleting
+the credential, and an unusable key cannot satisfy credential commit policy.
+
+CLI: `system attestation list|get NAME|create NAME TRUST.json|update NAME TRUST.json
+--revision N|delete NAME --revision N`. Updates/deletes require the original
+revision explicitly. `tooling/README.md` documents verified feed preparation.

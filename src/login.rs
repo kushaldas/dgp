@@ -107,10 +107,11 @@ async fn start(
     };
     let rows = sql::all(&tx, "SELECT id,label,kind,material,locked_until FROM credential WHERE person_id=$1 AND revoked_at IS NULL AND ($2::uuid IS NULL OR id=$2) ORDER BY created_at LIMIT 64", vec![person.into(),credential.into()]).await?;
     let policy = groups::effective_policy(&tx, person).await?;
+    let trust = crate::attestation::trust(&tx, &policy).await?;
     let mut available = Vec::new();
     for row in rows {
         let kind: String = row.try_get("", "kind")?;
-        if crate::auth::credential_class(&kind)? >= policy.credential_type_minimum {
+        if crate::attestation::permitted(&kind, &row.try_get("", "material")?, &policy, &trust) {
             available.push(row);
         }
     }
@@ -131,6 +132,14 @@ async fn start(
     let kind: String = row.try_get("", "kind")?;
     let (step, challenge, stored) = if kind == "mfa" {
         ("totp", Value::Null, Value::Null)
+    } else if kind == "attested_passkey" {
+        let key: AttestedPasskey = serde_json::from_value(row.try_get("", "material")?)
+            .map_err(|_| ApiError::Unavailable)?;
+        let (challenge, auth) = state
+            .webauthn
+            .start_attested_passkey_authentication(&[key])
+            .map_err(|_| ApiError::Unauthorized)?;
+        ("passkey", json!(challenge), json!(auth))
     } else {
         let key: Passkey = serde_json::from_value(row.try_get("", "material")?)
             .map_err(|_| ApiError::Unavailable)?;
@@ -184,7 +193,8 @@ async fn challenge(
     credentials::live_person(tx, person).await?;
     let kind: String = row.try_get("", "kind")?;
     let policy = groups::effective_policy(tx, person).await?;
-    if crate::auth::credential_class(&kind)? < policy.credential_type_minimum {
+    let trust = crate::attestation::trust(tx, &policy).await?;
+    if !crate::attestation::permitted(&kind, &row.try_get("", "material")?, &policy, &trust) {
         return Err(ApiError::Unauthorized);
     }
     let reauth: Option<Uuid> = row.try_get("", "reauth_session")?;
@@ -334,17 +344,36 @@ async fn passkey(
 ) -> Result<HttpResponse, ApiError> {
     let tx = state.db.begin().await?;
     let attempt = challenge(&tx, &request, &state, "passkey").await?;
-    let auth: PasskeyAuthentication =
-        serde_json::from_value(attempt.state.clone()).map_err(|_| ApiError::Unavailable)?;
-    let result = match state.webauthn.finish_passkey_authentication(&input, &auth) {
-        Ok(result) => result,
-        Err(_) => return fail(tx, attempt).await,
+    let material = if attempt.kind == "attested_passkey" {
+        let auth: AttestedPasskeyAuthentication =
+            serde_json::from_value(attempt.state.clone()).map_err(|_| ApiError::Unavailable)?;
+        let result = match state
+            .webauthn
+            .finish_attested_passkey_authentication(&input, &auth)
+        {
+            Ok(result) => result,
+            Err(_) => return fail(tx, attempt).await,
+        };
+        let mut key: AttestedPasskey =
+            serde_json::from_value(attempt.material.clone()).map_err(|_| ApiError::Unavailable)?;
+        if key.update_credential(&result).is_none() {
+            return fail(tx, attempt).await;
+        }
+        json!(key)
+    } else {
+        let auth: PasskeyAuthentication =
+            serde_json::from_value(attempt.state.clone()).map_err(|_| ApiError::Unavailable)?;
+        let result = match state.webauthn.finish_passkey_authentication(&input, &auth) {
+            Ok(result) => result,
+            Err(_) => return fail(tx, attempt).await,
+        };
+        let mut key: Passkey =
+            serde_json::from_value(attempt.material.clone()).map_err(|_| ApiError::Unavailable)?;
+        if key.update_credential(&result).is_none() {
+            return fail(tx, attempt).await;
+        }
+        json!(key)
     };
-    let mut key: Passkey =
-        serde_json::from_value(attempt.material.clone()).map_err(|_| ApiError::Unavailable)?;
-    if key.update_credential(&result).is_none() {
-        return fail(tx, attempt).await;
-    }
     // Only verified authenticator bookkeeping may bypass enrollment ownership.
     sql::one(
         &tx,
@@ -355,7 +384,7 @@ async fn passkey(
     sql::exec(
         &tx,
         "UPDATE credential SET material=$2 WHERE id=$1",
-        vec![attempt.credential.into(), json!(key).into()],
+        vec![attempt.credential.into(), material.into()],
     )
     .await?;
     success(tx, &state, attempt).await
@@ -368,7 +397,8 @@ async fn success(
     attempt: Challenge,
 ) -> Result<HttpResponse, ApiError> {
     let policy = groups::effective_policy(&tx, attempt.person).await?;
-    if crate::auth::credential_class(&attempt.kind)? < policy.credential_type_minimum {
+    let trust = crate::attestation::trust(&tx, &policy).await?;
+    if !crate::attestation::permitted(&attempt.kind, &attempt.material, &policy, &trust) {
         return Err(ApiError::Unauthorized);
     }
     sql::exec(

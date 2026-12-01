@@ -471,6 +471,13 @@ async fn update_status(
     let mut result = json!({"person":edit.person,"addition_only":edit.addition_only,"unsaved":!edit.staged.changes.is_empty() || !edit.staged.add.is_empty() || !edit.staged.remove.is_empty() || !edit.staged.ssh.is_empty() || edit.staged.unix_password.is_some(),"add":edit.staged.add.iter().map(|a| json!({"uuid":a.id,"label":a.label,"kind":a.kind})).collect::<Vec<_>>(),"remove":edit.staged.remove,"pending":edit.pending.is_some(),"existing":existing,"ssh_existing":crate::unix::keys(&tx,edit.person).await?,"ssh":edit.staged.ssh.iter().map(|(label,key)|json!({"label":label,"remove":key.is_none()})).collect::<Vec<_>>(),"unix_password":edit.staged.unix_password.as_ref().map(|p|if p.material.is_some(){"set"}else{"remove"}),"posix":posix});
     result["changes"] = json!(edit.staged.changes.iter().map(|(id,change)|json!({"uuid":id,"label":change.label,"recovery_codes":change.recovery.as_ref().map(Vec::len),"password":change.password.is_some()})).collect::<Vec<_>>());
     result["allowed_fields"] = json!(editable_fields(&tx, edit.person).await?);
+    let policy = groups::effective_policy(&tx, edit.person).await?;
+    result["attestation_required"] = json!(
+        policy.webauthn_attestation_ca_list.is_some()
+            || policy.credential_type_minimum == crate::policy::CredentialClass::AttestedPasskey
+    );
+    result["attestation_available"] =
+        json!(!crate::attestation::trust(&tx, &policy).await?.is_empty());
     if edit.addition_only {
         result["existing"] = json!([]);
         result["ssh_existing"] = json!([]);
@@ -692,6 +699,8 @@ async fn mfa_finish(
 #[serde(deny_unknown_fields)]
 struct PasskeyInput {
     label: String,
+    #[serde(default)]
+    attested: bool,
 }
 
 /// Create server-bound WebAuthn registration state with existing IDs excluded.
@@ -704,25 +713,48 @@ async fn passkey_start(
     let tx = state.db.begin().await?;
     let mut edit = edit(&tx, &state.secrets, &token.0).await?;
     let (name, display) = live_person(&tx, edit.person).await?;
-    let rows = sql::all(&tx, "SELECT material FROM credential WHERE person_id=$1 AND kind='passkey' AND revoked_at IS NULL LIMIT 64", vec![edit.person.into()]).await?;
-    let mut exclude = Vec::new();
+    let policy = groups::effective_policy(&tx, edit.person).await?;
+    let attested = input.attested
+        || policy.webauthn_attestation_ca_list.is_some()
+        || policy.credential_type_minimum == crate::policy::CredentialClass::AttestedPasskey;
+    let rows = sql::all(&tx, "SELECT webauthn_id FROM credential WHERE person_id=$1 AND webauthn_id IS NOT NULL AND revoked_at IS NULL LIMIT 64", vec![edit.person.into()]).await?;
+    let mut exclude: Vec<CredentialID> = Vec::new();
     for row in rows {
-        let key: Passkey = serde_json::from_value(row.try_get("", "material")?)
-            .map_err(|_| ApiError::Unavailable)?;
-        exclude.push(key.cred_id().clone());
+        let id: String = row.try_get("", "webauthn_id")?;
+        exclude.push(serde_json::from_str(&id).map_err(|_| ApiError::Unavailable)?);
     }
     for add in &edit.staged.add {
-        if add.kind == "passkey" {
-            let key: Passkey =
-                serde_json::from_value(add.material.clone()).map_err(|_| ApiError::Unavailable)?;
-            exclude.push(key.cred_id().clone());
+        if let Some(id) = &add.webauthn_id {
+            exclude.push(serde_json::from_str(id).map_err(|_| ApiError::Unavailable)?);
         }
     }
-    let (challenge, registration) = state
-        .webauthn
-        .start_passkey_registration(edit.person, &name, &display, Some(exclude))
-        .map_err(|_| ApiError::Invalid("cannot start passkey enrollment"))?;
-    edit.pending = Some(json!({"kind":"passkey","label":input.label,"registration":registration}));
+    let (challenge, registration, kind) = if attested {
+        let trust = crate::attestation::trust(&tx, &policy).await?;
+        if trust.is_empty() {
+            return Err(ApiError::Invalid(
+                "no approved authenticator models are available",
+            ));
+        }
+        let (challenge, registration) = state
+            .webauthn
+            .start_attested_passkey_registration(
+                edit.person,
+                &name,
+                &display,
+                Some(exclude),
+                trust,
+                None,
+            )
+            .map_err(|_| ApiError::Invalid("cannot start attested passkey enrollment"))?;
+        (challenge, json!(registration), "attested_passkey")
+    } else {
+        let (challenge, registration) = state
+            .webauthn
+            .start_passkey_registration(edit.person, &name, &display, Some(exclude))
+            .map_err(|_| ApiError::Invalid("cannot start passkey enrollment"))?;
+        (challenge, json!(registration), "passkey")
+    };
+    edit.pending = Some(json!({"kind":kind,"label":input.label,"registration":registration}));
     save(&tx, &edit).await?;
     tx.commit().await?;
     Ok(HttpResponse::Ok().json(challenge))
@@ -740,24 +772,43 @@ async fn passkey_finish(
         .pending
         .take()
         .ok_or(ApiError::Invalid("no pending passkey"))?;
-    if pending["kind"] != "passkey" {
+    let kind = pending["kind"].as_str().ok_or(ApiError::Unavailable)?;
+    if !matches!(kind, "passkey" | "attested_passkey") {
         return Err(ApiError::Invalid("wrong enrollment step"));
     }
-    let registration: PasskeyRegistration = serde_json::from_value(pending["registration"].clone())
-        .map_err(|_| ApiError::Unavailable)?;
-    // Consume failed and successful ceremonies alike; a fresh challenge is needed to retry.
+    // Failed proofs consume the challenge too; retry always requires a fresh ceremony.
     save(&tx, &edit).await?;
-    let key = match state
-        .webauthn
-        .finish_passkey_registration(&input, &registration)
-    {
-        Ok(key) => key,
+    let proof = if kind == "attested_passkey" {
+        let registration: AttestedPasskeyRegistration =
+            serde_json::from_value(pending["registration"].clone())
+                .map_err(|_| ApiError::Unavailable)?;
+        state
+            .webauthn
+            .finish_attested_passkey_registration(&input, &registration)
+            .map(|key| (json!(key), key.cred_id().clone()))
+    } else {
+        let registration: PasskeyRegistration =
+            serde_json::from_value(pending["registration"].clone())
+                .map_err(|_| ApiError::Unavailable)?;
+        state
+            .webauthn
+            .finish_passkey_registration(&input, &registration)
+            .map(|key| (json!(key), key.cred_id().clone()))
+    };
+    let (material, credential_id) = match proof {
+        Ok(proof) => proof,
         Err(_) => {
             tx.commit().await?;
             return Err(ApiError::Unauthorized);
         }
     };
-    let webauthn_id = serde_json::to_string(key.cred_id()).map_err(|_| ApiError::Unavailable)?;
+    let policy = groups::effective_policy(&tx, edit.person).await?;
+    let trust = crate::attestation::trust(&tx, &policy).await?;
+    if !crate::attestation::permitted(kind, &material, &policy, &trust) {
+        tx.commit().await?;
+        return Err(ApiError::Unauthorized);
+    }
+    let webauthn_id = serde_json::to_string(&credential_id).map_err(|_| ApiError::Unavailable)?;
     if sql::one(
         &tx,
         "SELECT id FROM credential WHERE webauthn_id=$1",
@@ -771,6 +822,7 @@ async fn passkey_finish(
             .iter()
             .any(|a| a.webauthn_id.as_ref() == Some(&webauthn_id))
     {
+        tx.commit().await?;
         return Err(ApiError::Conflict);
     }
     let id = Uuid::new_v4();
@@ -780,8 +832,8 @@ async fn passkey_finish(
             .as_str()
             .ok_or(ApiError::Unavailable)?
             .into(),
-        kind: "passkey".into(),
-        material: json!(key),
+        kind: kind.into(),
+        material,
         webauthn_id: Some(webauthn_id),
         last_totp_step: -1,
     });
@@ -848,27 +900,35 @@ async fn commit(state: web::Data<AppState>, token: EditToken) -> Result<HttpResp
         ));
     }
     let policy = groups::effective_policy(&tx, edit.person).await?;
-    let rows = sql::all(
-        &tx,
-        "SELECT id,kind FROM credential WHERE person_id=$1 AND revoked_at IS NULL LIMIT 65",
-        vec![edit.person.into()],
-    )
-    .await?;
-    let mut kinds = Vec::new();
+    let trust = crate::attestation::trust(&tx, &policy).await?;
+    let rows = sql::all(&tx, "SELECT id,kind,material FROM credential WHERE person_id=$1 AND revoked_at IS NULL LIMIT 65", vec![edit.person.into()]).await?;
+    let mut count = 0;
+    let mut usable = false;
     for row in rows {
         let id: Uuid = row.try_get("", "id")?;
         if !edit.staged.remove.contains(&id) {
-            kinds.push(row.try_get::<String>("", "kind")?);
+            count += 1;
+            usable |= crate::attestation::permitted(
+                &row.try_get::<String>("", "kind")?,
+                &row.try_get("", "material")?,
+                &policy,
+                &trust,
+            );
         }
     }
-    kinds.extend(edit.staged.add.iter().map(|a| a.kind.clone()));
-    if kinds.is_empty()
-        || kinds.len() > 64
-        || !kinds.iter().any(|kind| {
-            crate::auth::credential_class(kind)
-                .is_ok_and(|class| class >= policy.credential_type_minimum)
-        })
-    {
+    for addition in &edit.staged.add {
+        count += 1;
+        let permitted =
+            crate::attestation::permitted(&addition.kind, &addition.material, &policy, &trust);
+        // New passkeys must still meet the current policy when the edit is committed.
+        if addition.webauthn_id.is_some() && !permitted {
+            return Err(ApiError::Invalid(
+                "passkey no longer meets the current account policy",
+            ));
+        }
+        usable |= permitted;
+    }
+    if count == 0 || count > 64 || !usable {
         return Err(ApiError::Invalid(
             "at least one credential must satisfy the current account policy; maximum 64 credentials",
         ));

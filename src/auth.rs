@@ -105,6 +105,7 @@ struct SessionRow {
     expires_at: DateTime<Utc>,
     elevated_at: Option<DateTime<Utc>>,
     kind: String,
+    material: serde_json::Value,
 }
 
 impl Operator {
@@ -154,14 +155,14 @@ impl Operator {
                 })
             }
             Self::Session(hash) => {
-                let row = sql::one(db, "SELECT s.id,s.person_id,s.credential_id,s.created_at,s.expires_at,s.elevated_at,c.kind FROM user_session s JOIN credential c ON c.id=s.credential_id JOIN person p ON p.id=s.person_id CROSS JOIN domain_security d WHERE s.token_hash=$1 AND s.revoked_at IS NULL AND c.revoked_at IS NULL AND p.deleted_at IS NULL AND (p.valid_from IS NULL OR p.valid_from<=now()) AND (p.expires_at IS NULL OR p.expires_at>now()) AND s.epoch=d.session_epoch", vec![hash.clone().into()]).await?.ok_or(ApiError::Unauthorized)?;
+                let row = sql::one(db, "SELECT s.id,s.person_id,s.credential_id,s.created_at,s.expires_at,s.elevated_at,c.kind,c.material FROM user_session s JOIN credential c ON c.id=s.credential_id JOIN person p ON p.id=s.person_id CROSS JOIN domain_security d WHERE s.token_hash=$1 AND s.revoked_at IS NULL AND c.revoked_at IS NULL AND p.deleted_at IS NULL AND (p.valid_from IS NULL OR p.valid_from<=now()) AND (p.expires_at IS NULL OR p.expires_at>now()) AND s.epoch=d.session_epoch", vec![hash.clone().into()]).await?.ok_or(ApiError::Unauthorized)?;
                 let row = SessionRow::from_query_result(&row, "")?;
                 let policy = groups::effective_policy(db, row.person_id).await?;
                 let now = Utc::now();
-                let strength = credential_class(&row.kind)?;
+                let trust = crate::attestation::trust(db, &policy).await?;
                 if row.expires_at <= now
                     || row.created_at + Duration::seconds(policy.auth_expiry.into()) <= now
-                    || strength < policy.credential_type_minimum
+                    || !crate::attestation::permitted(&row.kind, &row.material, &policy, &trust)
                 {
                     return Err(ApiError::Unauthorized);
                 }

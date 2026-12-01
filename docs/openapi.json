@@ -2120,7 +2120,7 @@
     },
     "/api/v1/credential-updates/current/passkey/start": {
       "post": {
-        "summary": "Begin passkey registration",
+        "summary": "Begin ordinary or attested passkey registration",
         "operationId": "post__api_v1_credential_updates_current_passkey_start",
         "responses": {
           "200": {
@@ -2160,6 +2160,10 @@
                 "properties": {
                   "label": {
                     "type": "string"
+                  },
+                  "attested": {
+                    "type": "boolean",
+                    "default": false
                   }
                 },
                 "required": [
@@ -7742,6 +7746,229 @@
         },
         "tags": [
           "system"
+        ]
+      }
+    },
+    "/api/v1/system/attestation": {
+      "get": {
+        "summary": "List approved manufacturer trust profile metadata",
+        "operationId": "get__api_v1_system_attestation",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ]
+      },
+      "post": {
+        "summary": "Import canonical fido-mds-tool CA and model trust (maximum 1 MiB)",
+        "operationId": "post__api_v1_system_attestation",
+        "responses": {
+          "201": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "trust": {
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "name",
+                  "trust"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/system/attestation/{name}": {
+      "get": {
+        "summary": "Inspect public manufacturer roots and allowed models",
+        "operationId": "get__api_v1_system_attestation_name",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "put": {
+        "summary": "Replace trust under its original revision",
+        "operationId": "put__api_v1_system_attestation_name",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "revision": {
+                    "type": "integer"
+                  },
+                  "trust": {
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "revision",
+                  "trust"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Withdraw trust immediately from credentials and sessions",
+        "operationId": "delete__api_v1_system_attestation_name",
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "system"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
         ]
       }
     }

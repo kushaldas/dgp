@@ -6,6 +6,7 @@ publish = false
 description = "An identity directory built on Tunnelbana and PostgreSQL"
 
 [dependencies]
+crypto-glue = "0.2.3"
 anyhow = "1"
 deser-hjson = "2.2.6"
 qrcode = { version = "0.15", default-features = false, features = ["std", "svg"] }

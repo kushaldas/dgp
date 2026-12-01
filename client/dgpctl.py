@@ -193,6 +193,12 @@ def parser():
     graph = sub.add_parser('graph'); graph.add_argument('format', choices=['mermaid', 'graphviz'])
     schema = sub.add_parser('system').add_subparsers(dest='action', required=True)
     schema.add_parser('download-schema')
+    attestation = schema.add_parser('attestation').add_subparsers(dest='operation', required=True)
+    attestation.add_parser('list')
+    for operation in ['get', 'create', 'update', 'delete']:
+        command = attestation.add_parser(operation); command.add_argument('profile')
+        if operation in ('create', 'update'): command.add_argument('trust_file', help='Canonical fido-mds-tool certificate-root JSON')
+        if operation in ('update', 'delete'): command.add_argument('--revision', type=int, required=True, help='Revision originally inspected with get')
     schema.add_parser('entries').add_subparsers(dest='operation', required=True).add_parser('reload')
     sync = schema.add_parser('sync').add_subparsers(dest='operation', required=True)
     sync.add_parser('list')
@@ -449,6 +455,16 @@ def main(argv=None):
         emit(result, args.output); return
     if args.command == 'system':
         if args.action == 'download-schema': result = client.request('GET','/openapi.json')
+        elif args.action == 'attestation':
+            base = '/api/v1/system/attestation'
+            endpoint = base + '/' + quote(getattr(args, 'profile', ''), safe='')
+            if args.operation == 'list': result = client.request('GET', base)
+            elif args.operation == 'get': result = client.request('GET', endpoint)
+            elif args.operation == 'delete': result = client.request('DELETE', endpoint + '?revision=' + str(args.revision))
+            else:
+                trust = json.loads(Path(args.trust_file).read_text())
+                body = {'trust':trust, **({'name':args.profile} if args.operation == 'create' else {'revision':args.revision})}
+                result = client.request('POST' if args.operation == 'create' else 'PUT', base if args.operation == 'create' else endpoint, body)
         elif args.action == 'entries': result = client.request('POST', '/api/v1/system/entries/reload')
         elif args.action == 'sync': result = sync_command(client, args)
         elif args.action == 'oauth2': result = oauth_command(client, args)

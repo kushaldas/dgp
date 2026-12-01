@@ -41,3 +41,6 @@ code, pre { background: #f5f7f9; border: 1px solid #dfe5eb; border-radius: 4px; 
 #brand-image { max-width: 120px; max-height: 48px; object-fit: contain; }
 
 #credential-fields, #admin-all, #admin-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
+label.check { display: flex; align-items: center; gap: 10px; font-weight: 400; }
+label.check input { width: auto; margin: 0; }
+.muted { color: #626c77; font-size: 14px; }

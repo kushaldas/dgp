@@ -43,3 +43,5 @@ pub mod declarative;
 pub mod observability;
 
 pub mod identify;
+
+pub mod attestation;

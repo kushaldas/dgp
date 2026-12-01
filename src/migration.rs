@@ -25,6 +25,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261201_000014_declarative::Migration),
             Box::new(m20261201_000015_credential_changes::Migration),
             Box::new(m20261201_000016_identify::Migration),
+            Box::new(m20261201_000017_attestation::Migration),
         ]
     }
 }
@@ -466,6 +467,33 @@ mod m20261201_000016_identify {
         async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
             Err(DbErr::Custom(
                 "identity proof migrations are irreversible".into(),
+            ))
+        }
+    }
+}
+
+/// Manufacturer/model trust with revisioned approval and durable auditing.
+mod m20261201_000017_attestation {
+    use super::*;
+    /// Register trust profiles independently from authentication credentials.
+    pub struct Migration;
+    impl MigrationName for Migration {
+        fn name(&self) -> &str {
+            "m20261201_000017_attestation"
+        }
+    }
+    #[async_trait::async_trait]
+    impl MigrationTrait for Migration {
+        async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+            manager
+                .get_connection()
+                .execute_unprepared(include_str!("../migrations/0017_attestation.sql"))
+                .await?;
+            Ok(())
+        }
+        async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+            Err(DbErr::Custom(
+                "attestation migrations are irreversible".into(),
             ))
         }
     }
