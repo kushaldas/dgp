@@ -29,6 +29,7 @@ def route(path, method, summary, body=None, public=False, edit=False, revision=F
  if params: op['parameters']=params
  if body is not None: op['requestBody']={'required':True,'content':{'application/json':{'schema':{'$ref':'#/components/schemas/'+body} if isinstance(body,str) else body}}}
  paths.setdefault(path,{})[method]=op
+route('/public/session','get','Check live anonymous reader without creating a session; send no Authorization header',public=True)
 for collection,body in [('persons','PersonInput'),('groups','GroupInput'),('service-accounts','ServiceInput')]:
  route('/'+collection,'get','List live '+collection,page=True)
  route('/'+collection,'post','Create '+collection,body,status='201')

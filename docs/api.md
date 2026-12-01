@@ -1079,3 +1079,22 @@ session write elevation remain unchanged; built-in status grants no extra access
 `POST /bootstrap/complete` still requires valid enrolled accounts in both admin
 roles. The empty built-in accounts alone cannot retire bootstrap. Enrollment of
 the built-ins can satisfy the gate, as can enrollment of named administrators.
+
+## Explicit anonymous CLI selection
+
+`GET /api/v1/public/session` returns `{uuid,name:"anonymous",authenticated:false,
+writable:false}` only while the anonymous account is valid. It issues no token or
+cookie. Send no Authorization header; a supplied header returns 401. Expired or
+future-dated anonymous access also returns 401, including for administrative
+callers. Other existing public directory endpoints retain their Unix-reader
+exception when authenticated.
+
+Use `dgpctl self whoami --name anonymous`, `dgpctl login --name anonymous`, or
+`dgpctl person|group list|search|get --name anonymous` to use the public view.
+`person|group|service-account posix show` reads the public Unix projection.
+`group list-members` is supported when the public member list is complete; truncated
+lists produce an error. Raw mode permits only GET under `/api/v1/public/`.
+Anonymous selection ignores `DGP_API_TOKEN` and cached sessions, does not open or
+write the session store, and never enables mutations. `login --name anonymous`
+checks availability only: select the name explicitly on later commands (or use
+`DGP_NAME=anonymous`). Named sessions and their default selection are preserved.

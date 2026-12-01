@@ -447,6 +447,28 @@ def identify_command(client,args):
     return client.request('POST',endpoint+'/'+args.operation,{'code':getpass.getpass('Verification code: ')})
 
 
+def anonymous_command(client, args):
+    """Use only the explicit public projection without reading a session cache."""
+    if args.command == 'login' or (args.command == 'self' and args.action == 'whoami'):
+        return client.request('GET', '/api/v1/public/session')
+    if args.command in ('person', 'group', 'service-account') and args.action == 'posix' and args.operation == 'show':
+        kind = 'groups' if args.command == 'group' else 'accounts'
+        return client.request('GET', '/api/v1/unix/' + kind + '/' + quote(args.entry, safe=''))
+    if args.command in ('person', 'group') and args.action in ('list', 'search', 'get', 'list-members'):
+        base = '/api/v1/public/' + ('persons' if args.command == 'person' else 'groups')
+        if args.action in ('list', 'search'):
+            if args.action == 'search': base += '?q=' + quote(args.prefix, safe='')
+            return list(client.collection(base))
+        value = client.request('GET', base + '/' + quote(args.entry, safe=''))
+        if args.action == 'get': return value
+        if value.get('members_truncated'):
+            raise ApiError('Public membership is truncated; use an authenticated account to list all members.')
+        return value['members']
+    if args.command == 'raw' and args.method == 'GET' and args.path.startswith('/api/v1/public/') and not args.data_file:
+        return client.request('GET', args.path)
+    raise ApiError('Anonymous selection supports login, self whoami, person/group reads, POSIX show, and raw public GET only.')
+
+
 def main(argv=None):
     """Execute a single operation; never print cached credentials in normal output."""
     # Global options are accepted before or after structured subcommands.
@@ -472,6 +494,11 @@ def main(argv=None):
             else: counts['dry_run'] = True
         emit(counts, args.output); return
     uri, ca = configuration(args)
+    if args.name and args.name.lower() == 'anonymous':
+        # Explicit public selection must not inherit a privileged bearer, cookie
+        # or cached default account, and needs no session-store permissions.
+        result = anonymous_command(Client(uri, ca), args)
+        emit(result, args.output); return
     path = cache_path(args, uri)
     cache = read_cache(path)
     name = args.name or cache.get('default')

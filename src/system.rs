@@ -22,6 +22,7 @@ pub fn configure(routes: &mut web::ServiceConfig) {
             web::post().to(import_breaches),
         )
         .route("/system/breached-passwords", web::get().to(list_breaches))
+        .route("/public/session", web::get().to(public_session))
         .route("/public/persons", web::get().to(public_people))
         .route("/public/persons/{entry}", web::get().to(public_person))
         .route("/public/groups", web::get().to(public_groups))
@@ -299,8 +300,29 @@ pub async fn public_access(
     } else if request.headers().contains_key("authorization") {
         return Err(ApiError::Unauthorized);
     }
-    if sql::one(&state.db,"SELECT id FROM service_account WHERE name='anonymous' AND deleted_at IS NULL AND (valid_from IS NULL OR valid_from<=now()) AND (expires_at IS NULL OR expires_at>now())",vec![]).await?.is_none() { return Err(ApiError::Unauthorized); }
+    anonymous_identity(&state.db).await?;
     Ok(())
+}
+
+/// Consult the credential-free account's current validity for each public request.
+async fn anonymous_identity<C: ConnectionTrait>(db: &C) -> Result<Uuid, ApiError> {
+    let row = sql::one(db,"SELECT id FROM service_account WHERE name='anonymous' AND deleted_at IS NULL AND (valid_from IS NULL OR valid_from<=now()) AND (expires_at IS NULL OR expires_at>now())",vec![]).await?.ok_or(ApiError::Unauthorized)?;
+    Ok(row.try_get("", "id")?)
+}
+
+/// Report public-reader availability without creating a session or elevating it.
+async fn public_session(
+    request: HttpRequest,
+    state: web::Data<AppState>,
+) -> Result<HttpResponse, ApiError> {
+    // This endpoint deliberately describes anonymous access, not an authenticated
+    // caller. Never turn a supplied, possibly invalid bearer into anonymous success.
+    if request.headers().contains_key("authorization") {
+        return Err(ApiError::Unauthorized);
+    }
+    let id = anonymous_identity(&state.db).await?;
+    Ok(HttpResponse::Ok()
+        .json(json!({"uuid":id,"name":"anonymous","authenticated":false,"writable":false})))
 }
 
 /// Bounded literal-prefix search with stable UUID pagination.

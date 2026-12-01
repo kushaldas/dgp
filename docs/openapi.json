@@ -19,6 +19,36 @@
     }
   ],
   "paths": {
+    "/api/v1/public/session": {
+      "get": {
+        "summary": "Check live anonymous reader without creating a session; send no Authorization header",
+        "operationId": "get__api_v1_public_session",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "public"
+        ],
+        "security": []
+      }
+    },
     "/api/v1/persons": {
       "get": {
         "summary": "List live persons",
