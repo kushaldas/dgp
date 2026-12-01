@@ -2270,6 +2270,230 @@
         }
       }
     },
+    "/api/v1/credential-updates/current/label": {
+      "put": {
+        "summary": "Stage credential label change",
+        "operationId": "put__api_v1_credential_updates_current_label",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "credential-updates"
+        ],
+        "security": [
+          {
+            "credentialUpdate": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "credential": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "credential",
+                  "label"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/credential-updates/current/password": {
+      "put": {
+        "summary": "Stage primary password change; retain authenticator",
+        "operationId": "put__api_v1_credential_updates_current_password",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "credential-updates"
+        ],
+        "security": [
+          {
+            "credentialUpdate": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "credential": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "password": {
+                    "type": "string",
+                    "writeOnly": true,
+                    "maxLength": 128
+                  }
+                },
+                "required": [
+                  "credential",
+                  "password"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/credential-updates/current/recovery-codes": {
+      "post": {
+        "summary": "Stage replacement single-use recovery codes",
+        "operationId": "post__api_v1_credential_updates_current_recovery_codes",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "credential-updates"
+        ],
+        "security": [
+          {
+            "credentialUpdate": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "credential": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                },
+                "required": [
+                  "credential"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Stage revocation of all recovery codes",
+        "operationId": "delete__api_v1_credential_updates_current_recovery_codes",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Capability or write privilege required"
+          },
+          "409": {
+            "description": "Conflicting name or stale revision"
+          },
+          "503": {
+            "description": "Directory unavailable"
+          }
+        },
+        "tags": [
+          "credential-updates"
+        ],
+        "security": [
+          {
+            "credentialUpdate": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "credential": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                },
+                "required": [
+                  "credential"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/credential-updates/current/commit": {
       "post": {
         "summary": "Commit all staged changes atomically",

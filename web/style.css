@@ -39,3 +39,5 @@ code, pre { background: #f5f7f9; border: 1px solid #dfe5eb; border-radius: 4px; 
 @media (max-width: 700px) { .columns { grid-template-columns: 1fr; gap: 24px; } main { margin-top: 32px; } nav { margin-left: 0; } .top { gap: 12px; } }
 
 #brand-image { max-width: 120px; max-height: 48px; object-fit: contain; }
+
+#credential-fields { border: 0; padding: 0; margin: 0; min-width: 0; }

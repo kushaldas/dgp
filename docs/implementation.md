@@ -9,12 +9,12 @@ solely because its foundation exists.
 | 00 Platform | Tunnelbana runtime, mandatory HTTPS, PostgreSQL 18, Compose, container tests; full identity platform pending |
 | 01 Accounts | Person CRUD/search, UUIDs, aliases, PII projection, history, validity, revisions, recycling and controlled self-service; service accounts implemented; anonymous, configurable denied names and keyed name memorials implemented |
 | 02 Groups | Group CRUD, shared namespace, nested/automatic membership, concurrent cycle rejection, built-in roles, live delegation and privileged-descendant protection implemented; CLI graph export available |
-| 03 Credentials | Staged passkeys/password-TOTP, recovery codes, single-use enrollment, encrypted material, soft locks and revocation implemented; application/device passwords implemented; network-only RADIUS secrets and shared HTTP mTLS/EAP-TLS key mappings implemented; attestation and legacy imports pending; mandatory breach-list imports and separate machine passwords implemented |
+| 03 Credentials | Staged passkeys/password-TOTP, credential renaming, password replacement, recovery-code rotation/revocation, single-use enrollment, encrypted material, soft locks and revocation implemented; application/device passwords implemented; network-only RADIUS secrets and shared HTTP mTLS/EAP-TLS key mappings implemented; attestation and legacy imports pending; mandatory breach-list imports and separate machine passwords implemented |
 | 04 Authentication | Named read-only sessions, same-credential step-up, live policy/validity checks, revocation, domain epoch and bootstrap retirement implemented; verified public signup and email recovery implemented; inbound federation and identity verification pending |
 | 05 Account policy | Validated strict composition; session/privilege expiry, credential strength, password floors and result limits enforced; LDAP primary fallback is explicit opt-in; attestation enforcement awaits attested enrollment |
 | 06 Roles/access | Built-in capability evaluation, transaction-time rechecks, PII/mail projections and high-privilege delegation/recovery protection implemented; custom profiles and additional integration capabilities pending |
 | 07 Service accounts | Owned service CRUD, compact signed read-only/write tokens, issuance ceilings, live membership, expiry and individual revocation implemented; generated HTTP passwords, OAuth token exchange and client-credentials bindings implemented |
-| 08 User portal | Simple white portal with real passkey/MFA sign-in, step-up, profile editing, credential staging/commit/cancel and sessions; staged SSH/machine credentials and mailbox recovery/signup implemented; application launch/consent and per-device application-password management implemented; 15-minute device invitations with locally generated QR codes and source-aware controls implemented; credential editing and experimental administration remain |
+| 08 User portal | Simple white portal with real passkey/MFA sign-in, step-up, profile editing, credential staging/commit/cancel and sessions; staged SSH/machine credentials and mailbox recovery/signup implemented; application launch/consent and per-device application-password management implemented; 15-minute device invitations with locally generated QR codes and source-aware controls implemented; existing-credential editing and interactive CLI implemented; identity verification and experimental administration remain |
 | 09 OIDC | Per-client registration/issuers/keys, confidential and public code+PKCE flows, browser login/consent, persistent replay, live scope/claim maps, refresh rotation, introspection/revocation, scheduled key rotation and compatibility settings implemented; service grants implemented; device preview, inbound federation and OAuth tester remain |
 | 10 LDAP | TLS-only read-only bind/search/filter/compare/whoami, live API-token authority, reduced password views, scoped application passwords, attribute mappings, flattened membership, SSH/password-change publication, configurable base/limits and OpenLDAP container tests implemented |
 | 11 Unix/Linux | POSIX identities/private groups, isolated passwords, encrypted bounded offline cache, local-file precedence, native glibc NSS/PAM adapters and Debian container tests implemented; TPM, local group grafts, home aliases and additional distributions pending |
@@ -35,7 +35,7 @@ solely because its foundation exists.
 
 ## Next implementation slices
 
-1. Credential editing, identity verification, attestation/import paths,
+1. Identity verification, attestation/import paths,
    remaining Unix host options, experimental portal administration and CLI tools.
 
 Features 14, 17, 18, 24 and 25 will be handled separately at the user's request.

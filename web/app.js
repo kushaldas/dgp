@@ -13,9 +13,11 @@ const inform = text => { $('notice').textContent = text; $('error').hidden = tru
 const action = fn => async event => {
   event?.preventDefault(); $('error').hidden = true;
   const button = event?.submitter || (event?.currentTarget?.tagName === 'BUTTON' ? event.currentTarget : null);
+  const editing = event?.currentTarget?.closest?.('#editor');
+  if (editing) $('credential-fields').disabled = true;
   if (button) button.disabled = true;
   try { await fn(event); } catch (error) { if (event?.currentTarget?.id === 'login-form') { loginStep = 'name'; $('username').disabled = false; $('otp-step').hidden = true; $('password-step').hidden = true; $('login-password').value = ''; $('login-code').value = ''; $('login-submit').textContent = 'Continue'; } $('error').textContent = error.message; $('error').hidden = false; }
-  finally { if (button) button.disabled = false; }
+  finally { if (button) button.disabled = false; if (editing) $('credential-fields').disabled = false; }
 };
 function show(name) { for (const id of ['signin', 'account', 'reset', 'editor', 'recovery', 'signup', 'oauth-consent']) $(id).hidden = id !== name; }
 function row(title, detail, buttonText, callback) {
@@ -105,6 +107,25 @@ $('profile-form').onsubmit = action(async () => {
   inform('Profile saved.');
 });
 async function editor(token) { editToken = token; dirty = false; show('editor'); await refreshEdits(); }
+// Build credential controls using text nodes and explicit labels only.
+function credentialControls(item, mutable) {
+  const wrapper = row(item.label, item.kind);
+  if (!mutable) return wrapper;
+  const controls = document.createElement('div');
+  const button = (text, callback) => { const b=document.createElement('button'); b.type='button'; b.textContent=text; b.onclick=action(callback); controls.append(b); };
+  const field = (text, type, value='') => { const label=document.createElement('label'), input=document.createElement('input'); label.textContent=text; input.type=type; input.value=value; input.maxLength=128; if(type==='password') input.autocomplete='new-password'; label.append(input); controls.append(label); return input; };
+  const name=field('Replacement label','text',item.label);
+  button('Stage label', async () => { await api('/credential-updates/current/label','PUT',{credential:item.uuid,label:name.value},true); await refreshEdits(); });
+  if(item.kind==='mfa') {
+    const password=field('Replacement password','password');
+    button('Stage password', async () => { await api('/credential-updates/current/password','PUT',{credential:item.uuid,password:password.value},true); password.value=''; await refreshEdits(); });
+    button('Generate recovery codes', async () => { const result=await api('/credential-updates/current/recovery-codes','POST',{credential:item.uuid},true); $('recovery-values').textContent=result.recovery_codes.join('\n'); $('recovery-codes').hidden=false; await refreshEdits(); });
+    button('Revoke recovery codes', async () => { await api('/credential-updates/current/recovery-codes','DELETE',{credential:item.uuid},true); $('recovery-values').textContent=''; $('recovery-codes').hidden=true; await refreshEdits(); });
+  }
+  button('Remove', async () => { await api('/credential-updates/current/remove','POST',{credential:item.uuid},true); await refreshEdits(); });
+  wrapper.append(controls); return wrapper;
+}
+
 async function refreshEdits() {
   const state = await api('/credential-updates/current', 'GET', undefined, true); dirty = state.unsaved || state.pending;
   $('edit-state').textContent = dirty ? 'You have unsaved changes. Commit them when you are ready.' : 'Changes are saved only when you commit them.';
@@ -112,7 +133,8 @@ async function refreshEdits() {
   for (const addition of state.add) $('pending-list').append(row('Add ' + addition.label, addition.kind, 'Undo', async () => { await api('/credential-updates/current/remove', 'POST', { credential: addition.uuid }, true); await refreshEdits(); }));
   for (const removal of state.remove) $('pending-list').append(row('Remove credential', removal));
   $('existing-credentials').replaceChildren();
-  for (const item of state.existing.filter(item => !state.remove.includes(item.uuid))) $('existing-credentials').append(row(item.label, item.kind, state.allowed_fields.includes(item.kind.includes('passkey') ? 'passkeys' : 'primary_password') ? 'Remove' : null, async () => { await api('/credential-updates/current/remove', 'POST', {credential:item.uuid}, true); await refreshEdits(); }));
+  for (const item of state.existing.filter(item => !state.remove.includes(item.uuid))) $('existing-credentials').append(credentialControls(item, state.allowed_fields.includes(item.kind.includes('passkey') ? 'passkeys' : 'primary_password')));
+  for (const change of state.changes) { const details=[]; if(change.label!==null) details.push('Label: '+change.label); if(change.password) details.push('Password replacement'); if(change.recovery_codes!==null) details.push(change.recovery_codes+' recovery codes'); $('pending-list').append(row('Update credential', details.join('; '))); }
   $('ssh-existing').replaceChildren();
   for (const item of state.ssh_existing.filter(item => !state.ssh.some(change => change.label === item.label))) $('ssh-existing').append(row(item.label, item.fingerprint, 'Remove', async () => { await api('/credential-updates/current/ssh', 'PUT', {label:item.label,public_key:null}, true); await refreshEdits(); }));
   for (const item of state.ssh) $('pending-list').append(row((item.remove ? 'Remove SSH key ' : 'Set SSH key ') + item.label, 'Saved when you commit'));
@@ -136,7 +158,7 @@ $('remove-unix-password').onclick = action(async () => { await api('/credential-
 $('passkey-form').onsubmit = action(async () => { const challenge = await api('/credential-updates/current/passkey/start', 'POST', { label: $('passkey-label').value }, true); dirty = true; const response = await registerPasskey(challenge); await api('/credential-updates/current/passkey/finish', 'POST', response, true); await refreshEdits(); });
 $('mfa-form').onsubmit = action(async () => { const result = await api('/credential-updates/current/mfa/start', 'POST', { label: $('mfa-label').value, password: $('new-password').value }, true); $('new-password').value = ''; $('totp-secret').textContent = result.secret; $('totp-uri').href = result.uri; $('totp-setup').hidden = false; await refreshEdits(); });
 $('totp-proof').onsubmit = action(async () => { const result = await api('/credential-updates/current/mfa/finish', 'POST', { code: $('enroll-code').value.trim() }, true); $('enroll-code').value = ''; $('totp-setup').hidden = true; $('totp-secret').textContent = ''; $('totp-uri').removeAttribute('href'); $('recovery-values').textContent = result.recovery_codes.join('\n'); $('recovery-codes').hidden = false; await refreshEdits(); });
-$('commit').onclick = action(async () => { await api('/credential-updates/current/commit', 'POST', undefined, true); dirty = false; editToken = null; $('recovery-values').textContent = ''; $('recovery-codes').hidden = true; if (session) await signedIn(); else show('signin'); inform('Credentials saved. You can now sign in.'); });
+$('commit').onclick = action(async () => { const result=await api('/credential-updates/current/commit', 'POST', undefined, true); dirty = false; editToken = null; $('recovery-values').textContent = ''; $('recovery-codes').hidden = true; if (result.reauth_required) { session=null; profile=null; $('navigation').hidden=true; reauth=false; loginStep='name'; $('username').disabled=false; $('credential-choice').hidden=true; $('otp-step').hidden=true; $('password-step').hidden=true; $('login-submit').textContent='Continue'; } if (session) await signedIn(); else show('signin'); inform('Credentials saved. You can now sign in.'); });
 $('cancel-edit').onclick = action(async () => { await api('/credential-updates/current', 'DELETE', undefined, true); dirty = false; editToken = null; $('recovery-values').textContent = ''; $('recovery-codes').hidden = true; if (session) await view('credentials'); else show('reset'); inform('Changes cancelled.'); });
 let enrollmentBusy = false;
 async function openEnrollmentLink() {

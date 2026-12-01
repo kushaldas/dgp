@@ -64,7 +64,7 @@
       <p class="eyebrow">ACCOUNT ACCESS</p><h1>Enroll your credentials</h1><p>Enter the token from your enrollment or recovery link.</p>
       <form id="reset-form"><label for="reset-token">Enrollment token</label><input id="reset-token" type="password" autocomplete="off" required><button class="primary">Continue</button></form>
     </section>
-    <section id="editor" hidden>
+    <section id="editor" hidden><fieldset id="credential-fields">
       <p class="eyebrow">CREDENTIALS</p><h1>Manage your credentials</h1><p id="edit-state">Changes are saved only when you commit them.</p>
       <div class="columns">
         <section id="passkey-section"><h2>Add a passkey</h2><p>Use your device or a hardware security key.</p><form id="passkey-form"><label for="passkey-label">Passkey label</label><input id="passkey-label" required maxlength="128" placeholder="My laptop"><button class="primary">Enroll passkey</button></form></section>
@@ -76,7 +76,7 @@
       </div>
       <h2>Enrolled credentials</h2><div id="existing-credentials"></div>
       <section id="recovery-codes" hidden><h2>Save your recovery codes</h2><p>Each code can be used once with your password. These codes are shown only now.</p><pre id="recovery-values"></pre></section>
-      <h2>Pending changes</h2><div id="pending-list"></div><div class="actions"><button id="commit" class="primary">Commit changes</button><button id="cancel-edit">Cancel changes</button></div>
+      <h2>Pending changes</h2><div id="pending-list"></div><div class="actions"><button id="commit" class="primary">Commit changes</button><button id="cancel-edit">Cancel changes</button></div></fieldset>
     </section>
   </main>
   <footer><span>DGP</span><a href="/status">Check service status</a></footer>

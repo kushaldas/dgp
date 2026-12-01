@@ -1,5 +1,7 @@
 //! Transactional credential enrollment and recovery with single-use invitations.
 
+mod changes;
+
 use crate::{api::AppState, auth::Operator, error::ApiError, groups, security, sql};
 use chrono::{DateTime, Duration, Utc};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
@@ -63,6 +65,22 @@ pub fn configure(routes: &mut web::ServiceConfig) {
         .route(
             "/credential-updates/current/passkey/finish",
             web::post().to(passkey_finish),
+        )
+        .route(
+            "/credential-updates/current/label",
+            web::put().to(changes::rename),
+        )
+        .route(
+            "/credential-updates/current/password",
+            web::put().to(changes::password),
+        )
+        .route(
+            "/credential-updates/current/recovery-codes",
+            web::post().to(changes::recovery),
+        )
+        .route(
+            "/credential-updates/current/recovery-codes",
+            web::delete().to(changes::recovery),
         )
         .route("/credential-updates/current/remove", web::post().to(remove))
         .route("/credential-updates/current/commit", web::post().to(commit))
@@ -263,6 +281,7 @@ struct Addition {
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 struct Staged {
+    changes: std::collections::BTreeMap<Uuid, changes::Change>,
     ssh: std::collections::BTreeMap<String, Option<Value>>,
     unix_password: Option<UnixPasswordStage>,
     add: Vec<Addition>,
@@ -402,7 +421,10 @@ async fn edit(
         serde_json::from_value(row.try_get("", "staged")?).map_err(|_| ApiError::Unavailable)?;
     // Enforce the narrower capability centrally, including its eventual commit.
     if addition_only
-        && (!staged.remove.is_empty() || !staged.ssh.is_empty() || staged.unix_password.is_some())
+        && (!staged.changes.is_empty()
+            || !staged.remove.is_empty()
+            || !staged.ssh.is_empty()
+            || staged.unix_password.is_some())
     {
         return Err(ApiError::Forbidden);
     }
@@ -446,7 +468,8 @@ async fn update_status(
     )
     .await?
     .is_some();
-    let mut result = json!({"person":edit.person,"addition_only":edit.addition_only,"unsaved":!edit.staged.add.is_empty() || !edit.staged.remove.is_empty() || !edit.staged.ssh.is_empty() || edit.staged.unix_password.is_some(),"add":edit.staged.add.iter().map(|a| json!({"uuid":a.id,"label":a.label,"kind":a.kind})).collect::<Vec<_>>(),"remove":edit.staged.remove,"pending":edit.pending.is_some(),"existing":existing,"ssh_existing":crate::unix::keys(&tx,edit.person).await?,"ssh":edit.staged.ssh.iter().map(|(label,key)|json!({"label":label,"remove":key.is_none()})).collect::<Vec<_>>(),"unix_password":edit.staged.unix_password.as_ref().map(|p|if p.material.is_some(){"set"}else{"remove"}),"posix":posix});
+    let mut result = json!({"person":edit.person,"addition_only":edit.addition_only,"unsaved":!edit.staged.changes.is_empty() || !edit.staged.add.is_empty() || !edit.staged.remove.is_empty() || !edit.staged.ssh.is_empty() || edit.staged.unix_password.is_some(),"add":edit.staged.add.iter().map(|a| json!({"uuid":a.id,"label":a.label,"kind":a.kind})).collect::<Vec<_>>(),"remove":edit.staged.remove,"pending":edit.pending.is_some(),"existing":existing,"ssh_existing":crate::unix::keys(&tx,edit.person).await?,"ssh":edit.staged.ssh.iter().map(|(label,key)|json!({"label":label,"remove":key.is_none()})).collect::<Vec<_>>(),"unix_password":edit.staged.unix_password.as_ref().map(|p|if p.material.is_some(){"set"}else{"remove"}),"posix":posix});
+    result["changes"] = json!(edit.staged.changes.iter().map(|(id,change)|json!({"uuid":id,"label":change.label,"recovery_codes":change.recovery.as_ref().map(Vec::len),"password":change.password.is_some()})).collect::<Vec<_>>());
     result["allowed_fields"] = json!(editable_fields(&tx, edit.person).await?);
     if edit.addition_only {
         result["existing"] = json!([]);
@@ -801,6 +824,7 @@ async fn remove(
         .await?
         .ok_or(ApiError::NotFound)?;
         if !edit.staged.remove.contains(&input.credential) {
+            edit.staged.changes.remove(&input.credential);
             edit.staged.remove.push(input.credential);
         }
     }
@@ -849,6 +873,7 @@ async fn commit(state: web::Data<AppState>, token: EditToken) -> Result<HttpResp
             "at least one credential must satisfy the current account policy; maximum 64 credentials",
         ));
     }
+    changes::commit(&tx, &edit, &state.secrets, policy.password_minimum_length).await?;
     for id in &edit.staged.remove {
         sql::exec(
             &tx,
@@ -870,7 +895,7 @@ async fn commit(state: web::Data<AppState>, token: EditToken) -> Result<HttpResp
                 ));
             }
         }
-        sql::exec(&tx, "INSERT INTO credential(id,person_id,label,kind,material,webauthn_id,last_totp_step) VALUES($1,$2,$3,$4,$5,$6,$7)", vec![addition.id.into(),edit.person.into(),addition.label.clone().into(),addition.kind.clone().into(),addition.material.clone().into(),addition.webauthn_id.clone().into(),addition.last_totp_step.into()]).await?;
+        sql::exec(&tx, "INSERT INTO credential(id,person_id,label,kind,material,webauthn_id,last_totp_step,password_changed_at) VALUES($1,$2,$3,$4,$5,$6,$7,CASE WHEN $4='mfa' THEN now() END)", vec![addition.id.into(),edit.person.into(),addition.label.clone().into(),addition.kind.clone().into(),addition.material.clone().into(),addition.webauthn_id.clone().into(),addition.last_totp_step.into()]).await?;
         event(&tx, edit.person, Some(addition.id), "credential.enrolled").await?;
     }
     for (label, key) in &edit.staged.ssh {
@@ -916,6 +941,7 @@ async fn commit(state: web::Data<AppState>, token: EditToken) -> Result<HttpResp
     if !edit.staged.ssh.is_empty() || edit.staged.unix_password.is_some() {
         event(&tx, edit.person, None, "credential.machine_committed").await?;
     }
+    let reauth_required = sql::one(&tx,"SELECT s.id FROM credential_update u JOIN user_session s ON s.id=u.session_id JOIN credential c ON c.id=s.credential_id WHERE u.token_hash=$1 AND (s.revoked_at IS NOT NULL OR c.revoked_at IS NOT NULL)",vec![edit.hash.clone().into()]).await?.is_some();
     if let Some(hash) = edit.reset {
         sql::exec(
             &tx,
@@ -938,7 +964,7 @@ async fn commit(state: web::Data<AppState>, token: EditToken) -> Result<HttpResp
         .await?;
     }
     tx.commit().await?;
-    Ok(HttpResponse::Ok().json(json!({"committed":true})))
+    Ok(HttpResponse::Ok().json(json!({"committed":true,"reauth_required":reauth_required})))
 }
 
 /// Explicit support action; has the same privileged-target protection as reset.

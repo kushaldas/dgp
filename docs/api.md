@@ -163,6 +163,43 @@ support operator. Helpers cannot reset high-privilege accounts.
 after named people/platform administrators have enrolled. Retain working named
 administrator credentials before invoking it.
 
+
+### Editing an existing credential
+
+The existing `X-DGP-Credential-Update` capability also authorizes these staged
+operations under `/api/v1/credential-updates/current`:
+
+| Method and suffix | Body | Result |
+| --- | --- | --- |
+| `PUT /label` | `credential` UUID, printable `label` (1..128 characters) | Staged rename |
+| `PUT /password` | `credential` UUID, `password` | Staged password replacement, keeping its TOTP authenticator |
+| `POST /recovery-codes` | `credential` UUID | Ten new `recovery_codes`, shown once; active only after commit |
+| `DELETE /recovery-codes` | `credential` UUID | Staged revocation of all recovery codes |
+
+Password and recovery operations require an existing password/TOTP credential.
+All operations require a live credential belonging to the edit's person and a
+locally editable credential family. Device invitations reject these operations.
+Credential removal clears its pending patches. Status adds `changes`, containing
+only UUID, optional label, optional recovery-code count and a password-change
+boolean; it never returns secret material. Every change participates in the same
+commit/cancel transaction as enrollment, removal, SSH and machine credentials.
+
+Commit merges patches into the current locked material, so intervening recovery
+code consumption and authenticator counters cannot be undone. Password changes
+recheck the current password-length policy and revoke all sessions and unfinished
+login challenges bound to the changed credential. The commit result includes
+`reauth_required`, true when the originating edit session was revoked. Renaming
+and recovery-code rotation preserve interactive sessions. LDAP publishes the
+actual primary-password change time when primary fallback is enabled.
+
+`dgpctl person credential status PERSON` returns credential metadata.
+`dgpctl person credential update PERSON` opens an interactive staged editor;
+`dgpctl self use-reset-token` privately prompts for an enrollment capability.
+Supported commands include `status`, `label`, `password`, `recovery`,
+`revoke-recovery`, `remove`, `mfa`, `unix-password`, `remove-unix-password`, `ssh`,
+`remove-ssh`, `commit` and `cancel`. Secrets are prompted rather than accepted in
+process arguments. Commit requires `yes`; EOF/interruption cancels the edit.
+
 ## Service identities and machine tokens
 
 `/api/v1/service-accounts` supports the same bounded list, create, get, optimistic

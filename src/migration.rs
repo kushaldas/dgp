@@ -23,6 +23,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261201_000012_certificates::Migration),
             Box::new(m20261201_000013_sync::Migration),
             Box::new(m20261201_000014_declarative::Migration),
+            Box::new(m20261201_000015_credential_changes::Migration),
         ]
     }
 }
@@ -410,6 +411,33 @@ mod m20261201_000014_declarative {
         async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
             Err(DbErr::Custom(
                 "entry assertion migrations are irreversible".into(),
+            ))
+        }
+    }
+}
+
+/// Track password changes independently from credential enrollment.
+mod m20261201_000015_credential_changes {
+    use super::*;
+    /// Register the dedicated password-change timestamp.
+    pub struct Migration;
+    impl MigrationName for Migration {
+        fn name(&self) -> &str {
+            "m20261201_000015_credential_changes"
+        }
+    }
+    #[async_trait::async_trait]
+    impl MigrationTrait for Migration {
+        async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+            manager
+                .get_connection()
+                .execute_unprepared(include_str!("../migrations/0015_credential_changes.sql"))
+                .await?;
+            Ok(())
+        }
+        async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+            Err(DbErr::Custom(
+                "credential migrations are irreversible".into(),
             ))
         }
     }

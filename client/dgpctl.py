@@ -128,6 +128,7 @@ def parser():
         session.add_parser(action)
     self_commands = sub.add_parser('self').add_subparsers(dest='action', required=True)
     self_commands.add_parser('whoami')
+    self_commands.add_parser('use-reset-token', help='Enter an enrollment token privately and stage credentials')
     self_commands.add_parser('enroll-device', help='Create a private enrollment link valid for at most 15 minutes')
     passwords = self_commands.add_parser('application-password').add_subparsers(dest='operation', required=True)
     passwords.add_parser('list')
@@ -165,6 +166,9 @@ def parser():
             for operation in ['set-password', 'delete-password']:
                 posix.add_parser(operation).add_argument('entry')
         if entity == 'person':
+            credentials = commands.add_parser('credential').add_subparsers(dest='operation',required=True)
+            for operation in ['status','update']:
+                credentials.add_parser(operation).add_argument('entry')
             radius = commands.add_parser('radius').add_subparsers(dest='operation', required=True)
             for operation in ['generate-secret','show-secret','delete-secret']:
                 radius.add_parser(operation).add_argument('entry')
@@ -310,6 +314,61 @@ def oauth_command(client, args):
     return client.request('PUT', endpoint, {'revision': current['revision'], 'config': config})
 
 
+def credential_editor(client, person=None):
+    """Keep the edit capability in memory; an interrupted session never commits."""
+    if person is None:
+        secret=getpass.getpass('Enrollment token: ')
+        edit=client.request('POST','/api/v1/credential-updates',{'reset_token':secret})['token']
+    else:
+        edit=client.request('POST','/api/v1/persons/'+person+'/credential-updates')['token']
+    base='/api/v1/credential-updates/current'
+    def request(method='GET',suffix='',data=None):
+        return client.request(method,base+suffix,data,edit_token=edit)
+    print('Changes are staged. Commands: status, label, password, recovery, revoke-recovery, remove, mfa, unix-password, remove-unix-password, ssh, remove-ssh, commit, cancel.')
+    try:
+        while True:
+            command=input('credential update> ').strip()
+            try:
+                if command in ('status','?','help'):emit(request(),'json')
+                elif command in ('label','password','recovery','revoke-recovery','remove'):
+                    credential=str(UUID(input('Credential UUID: ').strip()))
+                    body={'credential':credential}
+                    if command=='label':body['label']=input('New label: ')
+                    elif command=='password':
+                        body['password']=getpass.getpass('New password: ')
+                        if body['password']!=getpass.getpass('Confirm password: '):raise ApiError('Passwords do not match.')
+                    endpoint={'recovery':'recovery-codes','revoke-recovery':'recovery-codes'}.get(command,command)
+                    method='PUT' if command in ('label','password') else 'DELETE' if command=='revoke-recovery' else 'POST'
+                    emit(request(method,'/'+endpoint,body),'json')
+                elif command=='mfa':
+                    label=input('Authenticator label: ');password=getpass.getpass('New password: ')
+                    if password!=getpass.getpass('Confirm password: '):raise ApiError('Passwords do not match.')
+                    emit(request('POST','/mfa/start',{'label':label,'password':password}),'json')
+                    emit(request('POST','/mfa/finish',{'code':getpass.getpass('Authenticator code: ')}),'json')
+                elif command in ('unix-password','remove-unix-password'):
+                    password=None
+                    if command=='unix-password':
+                        password=getpass.getpass('New machine password: ')
+                        if password!=getpass.getpass('Confirm machine password: '):raise ApiError('Passwords do not match.')
+                    emit(request('PUT','/unix-password',{'password':password}),'json')
+                elif command in ('ssh','remove-ssh'):
+                    label=input('SSH key label: ')
+                    key=Path(input('Public key file: ')).read_text() if command=='ssh' else None
+                    emit(request('PUT','/ssh',{'label':label,'public_key':key}),'json')
+                elif command=='commit':
+                    if input('Commit all changes? [yes/no] ').strip()=='yes':
+                        result=request('POST','/commit');edit=None;emit(result,'json');return
+                elif command=='cancel':return
+                else:print('Unknown command. Use status to inspect staged changes.')
+            except (ApiError,ValueError,OSError) as error:print(str(error),file=sys.stderr)
+    except (EOFError,KeyboardInterrupt):
+        print('\nChanges cancelled.')
+    finally:
+        if edit:
+            try:request('DELETE')
+            except ApiError:pass
+
+
 def main(argv=None):
     """Execute a single operation; never print cached credentials in normal output."""
     # Global options are accepted before or after structured subcommands.
@@ -361,6 +420,8 @@ def main(argv=None):
         emit([{'name': key, **{k: v for k, v in value.items() if k != 'token'}} for key, value in cache['sessions'].items()], args.output)
         return
     if args.command == 'self':
+        if args.action == 'use-reset-token':
+            credential_editor(client); return
         if args.action == 'whoami': result = client.request('GET', '/api/v1/auth/session')
         elif args.action == 'enroll-device':
             result = client.request('POST', '/api/v1/self/device-invitations'); result.pop('qr_svg', None)
@@ -489,6 +550,10 @@ def main(argv=None):
     elif args.action == 'radius':
         method = {'generate-secret':'POST','show-secret':'GET','delete-secret':'DELETE'}[args.operation]
         result = client.request(method, target + '/radius')
+    elif args.action == 'credential' and args.command == 'person':
+        if args.operation == 'update':
+            credential_editor(client,item['uuid']); return
+        result = client.request('GET',target+'/credentials')
     elif args.action == 'credential':
         if args.operation == 'status': result = [item for item in client.request('GET', target + '/tokens') if item.get('generated_password')]
         else: result = client.request('POST' if args.operation == 'generate' else 'DELETE', target + '/generated-password', {'expires_at': args.expires_at} if args.operation == 'generate' else None)

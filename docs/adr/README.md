@@ -11,3 +11,12 @@
 | [0007](0007-domain-policy-and-public-views.md) | Domain policy, anonymous projections, branding and explicit origin changes | Accepted |
 | [0008](0008-unix-identities-and-host-clients.md) | Shared POSIX IDs, isolated passwords, SSH distribution and host clients | Accepted |
 | [0009](0009-outgoing-mail-and-mailbox-proof.md) | Transactional mail queue, lease-bound sender and mailbox verification | Accepted |
+| [0010](0010-directory-owned-oidc.md) | Directory-owned OIDC authorization and consent | Accepted |
+| [0011](0011-service-oauth-grants.md) | Source-bound machine OAuth grants | Accepted |
+| [0012](0012-ldaps-gateway.md) | TLS-only LDAP and scoped application passwords | Accepted |
+| [0013](0013-radius-and-certificates.md) | RADIUS integration and shared certificate bindings | Accepted |
+| [0014](0014-sync-authority.md) | Source-scoped imports and canonical write guards | Accepted |
+| [0015](0015-declarative-entries.md) | Transactional declarative entry reconciliation | Accepted |
+| [0016](0016-observability.md) | Separate authentication audit and metadata-only telemetry | Accepted |
+| [0017](0017-device-enrollment.md) | Self-issued addition-only device enrollment | Accepted |
+| [0018](0018-credential-edits.md) | Transactional edits merged into current authentication state | Accepted |
