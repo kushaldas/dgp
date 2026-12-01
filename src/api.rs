@@ -150,6 +150,8 @@ pub fn configure(routes: &mut web::ServiceConfig) {
                 .configure(crate::login::configure)
                 .configure(crate::services::configure)
                 .configure(crate::unix::configure)
+                .configure(crate::applications::configure)
+                .configure(crate::ldap::configure)
                 .configure(crate::mail::configure)
                 .configure(crate::oidc::configure)
                 .configure(crate::system::configure)

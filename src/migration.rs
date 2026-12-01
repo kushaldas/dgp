@@ -18,6 +18,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261201_000007_mail::Migration),
             Box::new(m20261201_000008_oidc::Migration),
             Box::new(m20261201_000009_service_oauth::Migration),
+            Box::new(m20261201_000010_ldap::Migration),
         ]
     }
 }
@@ -275,6 +276,31 @@ mod m20261201_000009_service_oauth {
             Err(DbErr::Custom(
                 "machine OAuth migrations are irreversible".into(),
             ))
+        }
+    }
+}
+
+/// Scoped legacy credentials and bounded LDAPS configuration.
+mod m20261201_000010_ldap {
+    use super::*;
+    /// Register the read-only LDAP gateway's persistent configuration.
+    pub struct Migration;
+    impl MigrationName for Migration {
+        fn name(&self) -> &str {
+            "m20261201_000010_ldap"
+        }
+    }
+    #[async_trait::async_trait]
+    impl MigrationTrait for Migration {
+        async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+            manager
+                .get_connection()
+                .execute_unprepared(include_str!("../migrations/0010_ldap.sql"))
+                .await?;
+            Ok(())
+        }
+        async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+            Err(DbErr::Custom("LDAP migrations are irreversible".into()))
         }
     }
 }

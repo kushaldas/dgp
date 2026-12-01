@@ -69,13 +69,33 @@ async fn run() -> anyhow::Result<()> {
         override_css,
         webauthn,
     });
-    ServerBuilder::new()
+    let ldap = match std::env::var("DGP_LDAP_BIND") {
+        Ok(address) if !address.is_empty() => Some(
+            dgp::ldap::Gateway::prepare(
+                &state,
+                &address,
+                config
+                    .tls
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("LDAP requires TLS"))?,
+            )
+            .await?,
+        ),
+        _ => None,
+    };
+    let ldap_state = state.clone();
+    let http = ServerBuilder::new()
         .configure_routes(move |routes| {
             routes.app_data(state.clone());
             api::configure(routes);
         })
         .bind(std::env::var("DGP_BIND").unwrap_or_else(|_| "0.0.0.0:8443".into()))
         .initialize_tracing()
-        .run(path)
-        .await
+        .run(path);
+    match ldap {
+        Some(ldap) => {
+            tokio::select! { result = http => result, result = ldap.run(ldap_state) => result }
+        }
+        None => http.await,
+    }
 }

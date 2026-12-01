@@ -8,6 +8,7 @@ x-application: &application
       tunnelbana: ../tunnelbana
   environment:
     DGP_ORIGIN: ${DGP_ORIGIN:-https://localhost:8443}
+    DGP_LDAP_BIND: ${DGP_LDAP_BIND-0.0.0.0:3636}
     DGP_DB_HOST: db
     DGP_DB_PASSWORD_FILE: /run/dgp/db-password
     DGP_DB_CA_FILE: /run/dgp/ca.crt
@@ -65,6 +66,7 @@ services:
     <<: *application
     ports:
       - "127.0.0.1:${DGP_PORT:-8443}:8443"
+      - "127.0.0.1:${DGP_LDAP_PORT:-3636}:3636"
     depends_on:
       migrate:
         condition: service_completed_successfully

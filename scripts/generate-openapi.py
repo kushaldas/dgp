@@ -147,5 +147,14 @@ for endpoint,method,summary in [('/authorise','get','Validate authorization and 
   operation['requestBody']={'required':True,'content':{'application/x-www-form-urlencoded':{'schema':{'type':'object','additionalProperties':text}}}}
  if endpoint.endswith('/userinfo'): operation['security']=[{'oauthAccessToken':[]}]
  paths.setdefault(path,{})[method]=operation
+route('/system/ldap','get','Inspect LDAPS settings')
+route('/system/ldap','put','Replace LDAPS settings; base DN changes require restart',obj({'basedn':{'type':['string','null']},'allow_password_bind':{'type':'boolean'},'queryable_attrs':{'type':'integer','minimum':1,'maximum':256},'revision':{'type':'integer'}},['allow_password_bind','queryable_attrs','revision']))
+route('/system/application','get','List password applications')
+route('/system/application','post','Register a group-gated password application',obj({'name':text,'display_name':text,'allow_group':uuid},['name','display_name','allow_group']),status='201')
+route('/system/application/{name}','put','Update application; changing group revokes passwords',obj({'display_name':text,'allow_group':uuid,'revision':{'type':'integer'}},['display_name','allow_group','revision']))
+route('/system/application/{name}','delete','Remove application and revoke device passwords',revision=True,status='204')
+route('/self/application-passwords','get','List eligible applications and own credential metadata')
+route('/self/application-passwords','post','Generate one application/device password, returned once',obj({'application':text,'label':text},['application','label']),status='201')
+route('/self/application-passwords/{id}','delete','Revoke one own device password',status='204')
 doc={'openapi':'3.1.0','info':{'title':'DGP Directory API','version':'0.1.0','description':'Versioned directory API. Sessions start read-only; reauthenticate with the original credential before writes. Personal data is projected according to current roles.'},'servers':[{'url':'/'}],'security':[{'bearer':[]},{'sessionCookie':[]}],'paths':paths,'components':{'securitySchemes':{'oauthAccessToken':{'type':'http','scheme':'bearer','description':'OIDC access token, distinct from directory API tokens'},'bearer':{'type':'http','scheme':'bearer'},'sessionCookie':{'type':'apiKey','in':'cookie','name':'__Host-dgp-session'},'credentialUpdate':{'type':'apiKey','in':'header','name':'X-DGP-Credential-Update'}},'schemas':schemas}}
 Path('docs/openapi.json').write_text(json.dumps(doc,indent=2)+'\n')

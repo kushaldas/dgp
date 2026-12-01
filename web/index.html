@@ -38,7 +38,11 @@
         <label for="mail">Email addresses</label><textarea id="mail" rows="3" aria-describedby="mail-hint"></textarea><small id="mail-hint">One address per line. The first is your primary address.</small>
         <button type="submit" class="primary" id="profile-save">Save profile</button>
       </form></section>
-      <section id="credentials-view" hidden><p>Keep a spare passkey and store recovery codes somewhere safe.</p><div id="credential-list"></div><button id="edit-credentials" class="primary">Manage credentials</button></section>
+      <section id="credentials-view" hidden><p>Keep a spare passkey and store recovery codes somewhere safe.</p><div id="credential-list"></div><button id="edit-credentials" class="primary">Manage credentials</button>
+        <h2>Application passwords</h2><p>Use a separate password for each device that connects to a password-based application.</p><div id="app-password-list"></div>
+        <form id="app-password-form"><label for="password-application">Application</label><select id="password-application" required></select><label for="app-password-label">Device label</label><input id="app-password-label" maxlength="64" required placeholder="Laptop mail"><button id="generate-app-password">Generate password</button></form>
+        <div id="app-password-result" hidden><p>Copy this password now. It will not be shown again.</p><pre id="app-password-value"></pre><button id="dismiss-app-password">Done</button></div>
+      </section>
       <section id="sessions-view" hidden><p>Review the sessions connected to your account.</p><div id="session-list"></div></section>
     </section>
     <section id="oauth-consent" class="narrow" hidden>

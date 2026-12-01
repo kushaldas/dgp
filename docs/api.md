@@ -419,3 +419,79 @@ read-only, and retain issuance ceilings and live revocation. They cannot sign
 into the portal, authenticate Unix/LDAP, bind an OAuth service mapping, or serve
 as an OAuth token-exchange subject. Use an ordinary API token for those supported
 machine integrations.
+
+## LDAPS and application passwords
+
+Set `DGP_LDAP_BIND` to enable the TLS-only read-only listener. Compose enables
+`0.0.0.0:3636` and publishes it on localhost (override `DGP_LDAP_PORT`). It uses
+the HTTP certificate/key; restart after replacing LDAP TLS material. Trust the
+issuing CA on clients. For the local test origin, the base is `dc=app`:
+
+```sh
+LDAPTLS_CACERT=ca.crt ldapsearch -H ldaps://app:3636 -x -b dc=app '(class=account)' '+'
+```
+
+Simple bind, base/one-level/subtree searches, Boolean/equality/substring/presence/
+ordering filters, compare and Who Am I are supported. Writes and StartTLS are
+refused. Literal name, UUID, SPN and corresponding RDN forms are accepted for
+binds. Service API tokens bind as `dn=token` (or an empty DN with nonempty token).
+Service tokens retain their issuance ceiling and live role checks. Password binds
+always get public attributes, including when anonymous access is disabled. Failed
+rebinds discard any previous service authority. Already-bound connections lose
+access after credential deletion/change, revocation or account expiry.
+
+`*` selects native attributes; `+` also includes `cn`, `uid`, `objectclass`,
+`entryuuid` and `sshpublickey` mappings. Mail and legal names require the same
+service capabilities as HTTP, for both returned values and filter/compare tests.
+`memberof` flattens nested groups; group `member` attributes contain DNs.
+`pwdChangedTime` prefers the Unix password, then a primary credential only when
+fallback is explicitly enabled. Approximate/unsupported extensible matching
+rules evaluate as undefined. Paged search and SASL are not implemented.
+
+`GET /api/v1/system/ldap` requires `domain_admins`; `PUT` additionally requires
+write privilege and replaces `{basedn,allow_password_bind,queryable_attrs,revision}`.
+The base is null (derive from origin) or alphanumeric `dc`, `ou`, `o` components;
+changing it requires restart. Password-bind enablement and the requested-attribute
+limit (1..256, default 64) apply immediately. API-token binds remain available.
+Searches also enforce the caller's effective filter/result policy (with a hard
+ceiling of 8192 filter evaluations and 4 MiB of projected results), at most ten
+seconds, 32 KiB request BER and 24 levels of BER nesting. At most 64 TLS clients
+are accepted; idle clients expire after 120 seconds. Group values are bounded to
+512 per entry; oversized groups fail explicitly rather than returning an incomplete
+membership list.
+
+Password application management requires `idm_application_admins`:
+
+- `GET/POST /api/v1/system/application`: list, or create with
+  `{name,display_name,allow_group}` (group UUID).
+- `PUT /api/v1/system/application/{name}`: replace
+  `{display_name,allow_group,revision}`. Changing the allow group revokes passwords.
+- `DELETE /api/v1/system/application/{name}?revision=N`: remove the registration
+  and revoke all its passwords. Names are retained.
+
+Named interactive people manage their own passwords:
+
+- `GET /api/v1/self/application-passwords`: eligible `applications` and own device
+  `items` containing UUID, application name, label and creation time.
+- `POST` to the same endpoint, elevated, with `{application,label}`: return a
+  new `{uuid,application,label,password}` once. Labels are unique per application
+  and person; there are at most 64 active passwords per person.
+- `DELETE /api/v1/self/application-passwords/{id}`, elevated: revoke one device,
+  including after loss of application membership.
+
+Use the base `app=NAME,BASE` and bind DN `name=PERSON,app=NAME,BASE`. Application
+passwords do not authenticate to HTTP, Unix/PAM or another application's subtree.
+They do not require POSIX enrollment. The white portal's Credentials page provides
+generation, one-time display and revocation. Corresponding CLI commands:
+
+```sh
+dgpctl system application create mail 'Office Mail' mail_users
+dgpctl system application list
+dgpctl self application-password generate mail 'Laptop mail'
+dgpctl self application-password list
+dgpctl self application-password revoke UUID
+dgpctl system ldap show
+dgpctl system ldap set-basedn o=example
+dgpctl system ldap set-allow-password-bind false
+dgpctl system ldap set-queryable-attrs 64
+```

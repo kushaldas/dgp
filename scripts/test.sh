@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 export COMPOSE_PROJECT_NAME=dgp-test
 export DGP_ORIGIN=https://app:8443
 export DGP_PORT=${DGP_TEST_PORT:-18443}
+export DGP_LDAP_PORT=${DGP_TEST_LDAP_PORT:-13636}
 cleanup() {
     result=$?
     trap - EXIT INT TERM

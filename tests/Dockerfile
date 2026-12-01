@@ -4,7 +4,7 @@ WORKDIR /tests
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked \
     && uv run playwright install --with-deps chromium \
-    && apt-get update && apt-get install -y --no-install-recommends libnss3-tools build-essential libjson-c-dev libpam0g-dev pamtester openssh-server openssh-client \
+    && apt-get update && apt-get install -y --no-install-recommends libnss3-tools build-essential libjson-c-dev libpam0g-dev pamtester ldap-utils openssh-server openssh-client \
     && rm -rf /var/lib/apt/lists/*
 COPY tests/ ./tests/
 COPY client/ ./client/

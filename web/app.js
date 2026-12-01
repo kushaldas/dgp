@@ -56,6 +56,7 @@ async function signedIn() {
 }
 async function view(name) {
   show('account');
+  $('app-password-value').textContent = ''; $('app-password-result').hidden = true;
   for (const section of ['profile', 'credentials', 'sessions', 'applications']) $(section + '-view').hidden = section !== name;
   $('account-title').textContent = name[0].toUpperCase() + name.slice(1);
   if (name === 'applications') {
@@ -71,6 +72,7 @@ async function view(name) {
     const credentials = await api('/persons/' + session.person + '/credentials'); $('credential-list').replaceChildren();
     for (const credential of credentials) $('credential-list').append(row(credential.label, credential.kind + (credential.uuid === session.credential ? ' · This session' : ''), null));
     $('edit-credentials').disabled = !session.writable;
+    await applicationPasswords();
   } else {
     const sessions = await api('/persons/' + session.person + '/sessions'); $('session-list').replaceChildren();
     for (const item of sessions.filter(s => !s.revoked_at)) $('session-list').append(row(item.uuid === session.session ? 'This session' : 'Account session', 'Expires ' + new Date(item.expires_at).toLocaleString(), session.writable ? 'Revoke' : null, async () => { await api('/persons/' + session.person + '/sessions/' + item.uuid, 'DELETE'); if (item.uuid === session.session) location.assign('/ui'); else await view('sessions'); }));
@@ -171,3 +173,17 @@ window.addEventListener('beforeunload', event => { if (dirty) { event.preventDef
   }
   else { try { await signedIn(); } catch { show('signin'); } }
 })();
+
+// Generated application passwords are displayed only in memory until dismissed.
+async function applicationPasswords() {
+  const data = await api('/self/application-passwords'); $('app-password-list').replaceChildren();
+  $('password-application').replaceChildren(...data.applications.map(app => new Option(app.display_name, app.name)));
+  for (const item of data.items) $('app-password-list').append(row(item.label, item.application, session.writable ? 'Revoke password' : null, async () => { await api('/self/application-passwords/' + item.uuid, 'DELETE'); await applicationPasswords(); }));
+  for (const id of ['password-application','app-password-label','generate-app-password']) $(id).disabled = !session.writable || data.applications.length === 0;
+}
+$('app-password-form').onsubmit = action(async () => {
+  const credential = await api('/self/application-passwords', 'POST', {application:$('password-application').value,label:$('app-password-label').value});
+  await applicationPasswords(); $('app-password-label').value = '';
+  $('app-password-value').textContent = credential.password; $('app-password-result').hidden = false;
+});
+$('dismiss-app-password').onclick = () => { $('app-password-value').textContent = ''; $('app-password-result').hidden = true; };

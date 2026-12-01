@@ -128,6 +128,10 @@ def parser():
         session.add_parser(action)
     self_commands = sub.add_parser('self').add_subparsers(dest='action', required=True)
     self_commands.add_parser('whoami')
+    passwords = self_commands.add_parser('application-password').add_subparsers(dest='operation', required=True)
+    passwords.add_parser('list')
+    generate = passwords.add_parser('generate'); generate.add_argument('application'); generate.add_argument('label')
+    passwords.add_parser('revoke').add_argument('credential')
     for entity in ['person', 'group', 'service-account']:
         commands = sub.add_parser(entity).add_subparsers(dest='action', required=True)
         commands.add_parser('list')
@@ -172,6 +176,15 @@ def parser():
     graph = sub.add_parser('graph'); graph.add_argument('format', choices=['mermaid', 'graphviz'])
     schema = sub.add_parser('system').add_subparsers(dest='action', required=True)
     schema.add_parser('download-schema')
+    applications = schema.add_parser('application').add_subparsers(dest='operation', required=True)
+    applications.add_parser('list')
+    for operation in ['create', 'update', 'delete']:
+        command = applications.add_parser(operation); command.add_argument('application')
+        if operation != 'delete': command.add_argument('display_name'); command.add_argument('group')
+    ldap = schema.add_parser('ldap').add_subparsers(dest='operation', required=True)
+    ldap.add_parser('show')
+    for operation in ['set-basedn', 'set-allow-password-bind', 'set-queryable-attrs']:
+        ldap.add_parser(operation).add_argument('value')
     mail = schema.add_parser('mail').add_subparsers(dest='operation',required=True)
     mail.add_parser('show')
     configure_mail = mail.add_parser('configure')
@@ -303,10 +316,41 @@ def main(argv=None):
         emit([{'name': key, **{k: v for k, v in value.items() if k != 'token'}} for key, value in cache['sessions'].items()], args.output)
         return
     if args.command == 'self':
-        emit(client.request('GET', '/api/v1/auth/session'), args.output); return
+        if args.action == 'whoami': result = client.request('GET', '/api/v1/auth/session')
+        else:
+            base = '/api/v1/self/application-passwords'
+            if args.operation == 'list': result = client.request('GET', base)
+            elif args.operation == 'generate': result = client.request('POST', base, {'application':args.application,'label':args.label})
+            else: result = client.request('DELETE', base + '/' + str(UUID(args.credential)))
+        emit(result, args.output); return
     if args.command == 'system':
         if args.action == 'download-schema': result = client.request('GET','/openapi.json')
         elif args.action == 'oauth2': result = oauth_command(client, args)
+        elif args.action == 'application':
+            base = '/api/v1/system/application'
+            if args.operation == 'list': result = client.request('GET', base)
+            else:
+                current = None if args.operation == 'create' else next((a for a in client.request('GET', base)['items'] if a['name'] == args.application), None)
+                if args.operation != 'create' and current is None: raise ApiError('Application not found.', 404)
+                endpoint = base + '/' + quote(args.application, safe='')
+                if args.operation == 'delete': result = client.request('DELETE', endpoint + '?revision=' + str(current['revision']))
+                else:
+                    body = {'display_name':args.display_name,'allow_group':resolve(client,'groups',args.group)['uuid']}
+                    if current: body['revision'] = current['revision']
+                    else: body['name'] = args.application
+                    result = client.request('PUT' if current else 'POST', endpoint if current else base, body)
+        elif args.action == 'ldap':
+            base = '/api/v1/system/ldap'; current = client.request('GET', base)
+            if args.operation == 'show': result = current
+            else:
+                field = {'set-basedn':'basedn','set-allow-password-bind':'allow_password_bind','set-queryable-attrs':'queryable_attrs'}[args.operation]
+                value = args.value
+                if field == 'allow_password_bind':
+                    if value not in ('true','false'): raise ApiError('Use true or false.')
+                    value = value == 'true'
+                elif field == 'queryable_attrs': value = int(value)
+                elif value == 'default': value = None
+                current[field] = value; result = client.request('PUT',base,current)
         elif args.action == 'mail':
             current = client.request('GET','/api/v1/system/mail')
             result = current if args.operation == 'show' else client.request('PUT','/api/v1/system/mail',{'revision':current['revision'],'enabled':args.enabled,'allow_account_recovery':args.recovery,'allow_signup':args.signup})

@@ -28,3 +28,6 @@ pub mod unix;
 
 pub mod mail;
 pub mod oidc;
+
+pub mod applications;
+pub mod ldap;

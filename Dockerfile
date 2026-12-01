@@ -32,5 +32,5 @@ COPY config/ /app/config/
 COPY web/ /app/web/
 COPY deploy/entrypoint.sh /usr/local/bin/dgp-entrypoint
 USER 10001:10001
-EXPOSE 8443
+EXPOSE 8443 3636
 ENTRYPOINT ["sh", "/usr/local/bin/dgp-entrypoint"]
