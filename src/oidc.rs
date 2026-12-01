@@ -32,6 +32,18 @@ pub fn configure(routes: &mut web::ServiceConfig) {
         .route("/system/oauth2/{name}/secret", web::get().to(secret))
         .route("/system/oauth2/{name}/secret", web::post().to(reset_secret))
         .route("/system/oauth2/{name}/keys", web::post().to(rotate))
+        .route(
+            "/system/oauth2/{name}/service-binding",
+            web::get().to(service_binding),
+        )
+        .route(
+            "/system/oauth2/{name}/service-binding",
+            web::post().to(bind_service),
+        )
+        .route(
+            "/system/oauth2/{name}/service-binding",
+            web::delete().to(unbind_service),
+        )
         .service(
             web::resource("/system/oauth2/{name}/image")
                 .app_data(web::PayloadConfig::new(262144))
@@ -137,6 +149,7 @@ struct Application {
     name: String,
     config: Config,
     secret: Option<String>,
+    service_hash: Option<String>,
     revision: i64,
 }
 async fn application<C: ConnectionTrait>(
@@ -162,6 +175,7 @@ async fn application<C: ConnectionTrait>(
             .map(|s| state.secrets.open(&format!("oauth-secret:{id}"), &s))
             .transpose()?,
         revision: row.try_get("", "revision")?,
+        service_hash: row.try_get("", "service_hash")?,
     })
 }
 fn scope_valid(value: &str) -> bool {
@@ -740,8 +754,17 @@ async fn provider<C: ConnectionTrait>(
     .with_authorization_response_iss();
     provider.metadata.response_types_supported = vec!["code".into()];
     provider.metadata.response_modes_supported = vec!["query".into()];
-    provider.metadata.grant_types_supported =
-        vec!["authorization_code".into(), "refresh_token".into()];
+    provider.metadata.grant_types_supported = vec![
+        "authorization_code".into(),
+        "refresh_token".into(),
+        "urn:ietf:params:oauth:grant-type:token-exchange".into(),
+    ];
+    if !app.config.public && app.service_hash.is_some() {
+        provider
+            .metadata
+            .grant_types_supported
+            .push("client_credentials".into());
+    }
     provider.metadata.token_endpoint_auth_methods_supported = vec![
         if app.config.public {
             "none"
@@ -813,4 +836,84 @@ async fn applications(
     }
     tx.commit().await?;
     Ok(HttpResponse::Ok().json(items))
+}
+
+/// Inspect the bound identity without disclosing the source bearer or its digest.
+async fn service_binding(
+    actor: Operator,
+    state: web::Data<AppState>,
+    name: web::Path<String>,
+) -> Result<HttpResponse, ApiError> {
+    admin(&actor, &state.db, false).await?;
+    let app = application(&state.db, &state, &name).await?;
+    let row = sql::one(
+        &state.db,
+        "SELECT id,service_id FROM service_token WHERE token_hash=$1",
+        vec![app.service_hash.into()],
+    )
+    .await?;
+    Ok(HttpResponse::Ok().json(match row {Some(row)=>json!({"service_account":row.try_get::<Uuid>("","service_id")?,"token_id":row.try_get::<Uuid>("","id")?}),None=>json!({"service_account":null,"token_id":null})}))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServiceBinding {
+    service_token: String,
+}
+/// Mapping requires both OAuth administration and proof of a live service credential.
+async fn bind_service(
+    actor: Operator,
+    state: web::Data<AppState>,
+    name: web::Path<String>,
+    input: web::Json<ServiceBinding>,
+) -> Result<HttpResponse, ApiError> {
+    if input.service_token.len() > 256
+        || !input
+            .service_token
+            .strip_prefix("svc_")
+            .is_some_and(|s| state.secrets.verify_session(s))
+    {
+        return Err(ApiError::Invalid("valid service API token required"));
+    }
+    let tx = state.db.begin().await?;
+    groups::lock_graph(&tx).await?;
+    admin(&actor, &tx, true).await?;
+    let app = application(&tx, &state, &name).await?;
+    if app.config.public {
+        return Err(ApiError::Invalid(
+            "client credentials require a confidential client",
+        ));
+    }
+    let hash = security::token_hash(&input.service_token);
+    Operator::Service(hash.clone()).access(&tx).await?;
+    sql::exec(
+        &tx,
+        "UPDATE oauth_client SET service_hash=$2,revision=revision+1 WHERE id=$1",
+        vec![app.id.into(), hash.into()],
+    )
+    .await?;
+    sql::exec(&tx,"UPDATE oauth_grant SET revoked=true WHERE client_id=$1 AND client_credentials AND NOT revoked",vec![app.id.into()]).await?;
+    audit(&tx, &actor, app.id, "service_binding", app.revision + 1).await?;
+    tx.commit().await?;
+    Ok(HttpResponse::NoContent().finish())
+}
+/// Detaching the service retires grants that require this mapping.
+async fn unbind_service(
+    actor: Operator,
+    state: web::Data<AppState>,
+    name: web::Path<String>,
+) -> Result<HttpResponse, ApiError> {
+    let tx = state.db.begin().await?;
+    groups::lock_graph(&tx).await?;
+    admin(&actor, &tx, true).await?;
+    let app = application(&tx, &state, &name).await?;
+    sql::exec(
+        &tx,
+        "UPDATE oauth_client SET service_hash=NULL,revision=revision+1 WHERE id=$1",
+        vec![app.id.into()],
+    )
+    .await?;
+    sql::exec(&tx,"UPDATE oauth_grant SET revoked=true WHERE client_id=$1 AND client_credentials AND NOT revoked",vec![app.id.into()]).await?;
+    audit(&tx, &actor, app.id, "service_unbinding", app.revision + 1).await?;
+    tx.commit().await?;
+    Ok(HttpResponse::NoContent().finish())
 }

@@ -13,9 +13,9 @@ solely because its foundation exists.
 | 04 Authentication | Named read-only sessions, same-credential step-up, live policy/validity checks, revocation, domain epoch and bootstrap retirement implemented; verified public signup and email recovery implemented; inbound federation and identity verification pending |
 | 05 Account policy | Validated strict composition; session/privilege expiry, credential strength, password floors and result limits enforced; attestation and legacy fallback enforcement await their credential paths |
 | 06 Roles/access | Built-in capability evaluation, transaction-time rechecks, PII/mail projections and high-privilege delegation/recovery protection implemented; custom profiles and additional integration capabilities pending |
-| 07 Service accounts | Owned service CRUD, compact signed read-only/write tokens, issuance ceilings, live membership, expiry and individual revocation implemented; generated passwords and OAuth exchanges pending |
+| 07 Service accounts | Owned service CRUD, compact signed read-only/write tokens, issuance ceilings, live membership, expiry and individual revocation implemented; generated HTTP passwords, OAuth token exchange and client-credentials bindings implemented |
 | 08 User portal | Simple white portal with real passkey/MFA sign-in, step-up, profile editing, credential staging/commit/cancel and sessions; staged SSH/machine credentials and mailbox recovery/signup implemented; application launch/consent implemented; device invitations pending |
-| 09 OIDC | Per-client registration/issuers/keys, confidential and public code+PKCE flows, browser login/consent, persistent replay, live scope/claim maps, refresh rotation, introspection/revocation, scheduled key rotation and compatibility settings implemented; service grants, device preview, inbound federation and OAuth tester remain |
+| 09 OIDC | Per-client registration/issuers/keys, confidential and public code+PKCE flows, browser login/consent, persistent replay, live scope/claim maps, refresh rotation, introspection/revocation, scheduled key rotation and compatibility settings implemented; service grants implemented; device preview, inbound federation and OAuth tester remain |
 | 10 LDAP | Pending |
 | 11 Unix/Linux | POSIX identities/private groups, isolated passwords, encrypted bounded offline cache, local-file precedence, native glibc NSS/PAM adapters and Debian container tests implemented; TPM, local group grafts, home aliases and additional distributions pending |
 | 12 SSH | Validated labeled person/service keys, owner/self management, direct/cached host helpers, validity and revocation implemented; OIDC publication implemented; LDAP publication awaits the gateway |
@@ -35,10 +35,10 @@ solely because its foundation exists.
 
 ## Next implementation slices
 
-1. System settings, anonymous/POSIX/SSH directory views and remaining account rules.
-2. OIDC application registration, consent and persistent protocol/replay stores;
-   then LDAP, Unix, RADIUS, synchronization and declarative reconciliation.
-3. Email, branding, monitoring/maintenance and the remaining credential paths.
+1. LDAPS gateway and scoped application passwords, then RADIUS integration.
+2. Synchronization authority and declarative entry reconciliation.
+3. Monitoring, certificate/attestation/import credential paths, device enrollment,
+   remaining Unix host options, experimental portal administration and CLI tools.
 
 Features 14, 17, 18, 24 and 25 will be handled separately at the user's request.
 Their descriptions remain as reference specifications, not active implementation

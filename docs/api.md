@@ -378,3 +378,44 @@ Public token exchanges permit CORS only from the registered client's redirect
 origins, without cookie credentials. Preflight recognizes configured public
 origins only. Token and ID-token expiry also shrink when the source session or
 account deadline becomes shorter than five minutes.
+
+### Service-account OAuth grants
+
+`POST /oauth2/token` also accepts RFC 8693 form fields: grant_type
+`urn:ietf:params:oauth:grant-type:token-exchange`, `client_id`, `subject_token`,
+`subject_token_type=urn:ietf:params:oauth:token-type:access_token`, `audience`
+(equal to client_id), and `scope`. The subject must be a live service API token.
+Do not send Authorization or a client secret. Optional `resource` must exactly
+match that application's issuer or configured HTTPS landing URL. Only access
+requested_token_type is accepted; actor tokens are unsupported. The response
+includes `issued_token_type`, access token, and ID/refresh tokens when appropriate.
+Refresh uses the owning client's ordinary token-endpoint authentication.
+
+`GET/POST/DELETE /api/v1/system/oauth2/{name}/service-binding` inspects, sets or
+removes the service binding used for client credentials. POST accepts
+`{service_token}` and requires both elevated `idm_oauth2_admins` and a valid
+service API token. GET returns only service_account and token_id UUIDs. Public
+clients cannot be bound. Use `dgpctl system oauth2 set-service-binding CLIENT
+TOKEN_FILE` (keep the token file private), `get-service-binding`, and
+`remove-service-binding`.
+
+A bound confidential client can submit `grant_type=client_credentials` with HTTP
+Basic client authentication and an explicit `scope`. This returns only an
+access token; `openid`, ID tokens and refresh tokens are not supported for that
+grant. Every grant/read rechecks source validity and current scope memberships.
+Unbinding invalidates existing client-credentials tokens immediately.
+
+### Generated service HTTP passwords
+
+`POST /api/v1/service-accounts/{id}/generated-password` accepts optional
+`{expires_at}`. A named, elevated owner receives `{uuid,password,expires_at}` once;
+regeneration revokes the old password. DELETE revokes it without affecting API
+tokens. Existing token metadata includes a `generated_password` flag.
+The CLI provides `service-account credential generate|status|delete NAME`.
+
+Use the service's current name and generated password with HTTP Basic, or send
+the generated password as an HTTP Bearer credential. These credentials are always
+read-only, and retain issuance ceilings and live revocation. They cannot sign
+into the portal, authenticate Unix/LDAP, bind an OAuth service mapping, or serve
+as an OAuth token-exchange subject. Use an ordinary API token for those supported
+machine integrations.

@@ -78,6 +78,14 @@ pub fn configure(routes: &mut web::ServiceConfig) {
         .route("/service-accounts/{id}", web::put().to(update))
         .route("/service-accounts/{id}", web::delete().to(delete))
         .route("/service-accounts/{id}/manager", web::put().to(manager))
+        .route(
+            "/service-accounts/{id}/generated-password",
+            web::post().to(generate_password),
+        )
+        .route(
+            "/service-accounts/{id}/generated-password",
+            web::delete().to(delete_password),
+        )
         .route("/service-accounts/{id}/tokens", web::post().to(issue))
         .route("/service-accounts/{id}/tokens", web::get().to(tokens))
         .route(
@@ -431,10 +439,10 @@ async fn tokens(
     groups::lock_graph(&tx).await?;
     let current = account(&tx, *id).await?;
     manage(&tx, &actor, &current, true, false).await?;
-    let rows = sql::all(&tx,"SELECT id,label,writable,expires_at,created_at,revoked_at FROM service_token WHERE service_id=$1 ORDER BY created_at DESC LIMIT 100",vec![(*id).into()]).await?;
+    let rows = sql::all(&tx,"SELECT id,label,writable,expires_at,created_at,revoked_at,generated_password FROM service_token WHERE service_id=$1 ORDER BY created_at DESC LIMIT 100",vec![(*id).into()]).await?;
     let mut results = Vec::new();
     for r in rows {
-        results.push(json!({"uuid":r.try_get::<Uuid>("","id")?,"label":r.try_get::<String>("","label")?,"readwrite":r.try_get::<bool>("","writable")?,"expires_at":r.try_get::<Option<DateTime<Utc>>>("","expires_at")?,"created_at":r.try_get::<DateTime<Utc>>("","created_at")?,"revoked_at":r.try_get::<Option<DateTime<Utc>>>("","revoked_at")?}));
+        results.push(json!({"uuid":r.try_get::<Uuid>("","id")?,"label":r.try_get::<String>("","label")?,"generated_password":r.try_get::<bool>("","generated_password")?,"readwrite":r.try_get::<bool>("","writable")?,"expires_at":r.try_get::<Option<DateTime<Utc>>>("","expires_at")?,"created_at":r.try_get::<DateTime<Utc>>("","created_at")?,"revoked_at":r.try_get::<Option<DateTime<Utc>>>("","revoked_at")?}));
     }
     tx.commit().await?;
     Ok(HttpResponse::Ok().json(results))
@@ -463,6 +471,70 @@ async fn revoke(
         return Err(ApiError::NotFound);
     }
     audit(&tx, id, &access, "service.token_revoked", current.revision).await?;
+    tx.commit().await?;
+    Ok(HttpResponse::NoContent().finish())
+}
+
+/// Optional expiry for a generated, read-only HTTP integration credential.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GeneratedPassword {
+    expires_at: Option<DateTime<Utc>>,
+}
+/// Regenerate one high-entropy password without creating an interactive identity.
+async fn generate_password(
+    actor: Operator,
+    state: web::Data<AppState>,
+    id: web::Path<Uuid>,
+    input: web::Json<GeneratedPassword>,
+) -> Result<HttpResponse, ApiError> {
+    if input.expires_at.is_some_and(|at| at <= Utc::now()) {
+        return Err(ApiError::Invalid("future expiry required"));
+    }
+    let tx = state.db.begin().await?;
+    groups::lock_graph(&tx).await?;
+    let current = account(&tx, *id).await?;
+    let access = manage(&tx, &actor, &current, true, true).await?;
+    let roles = groups::memberships(&tx, *id)
+        .await?
+        .into_iter()
+        .map(|g| g.name)
+        .collect::<Vec<_>>();
+    sql::exec(&tx,"UPDATE service_token SET revoked_at=now() WHERE service_id=$1 AND generated_password AND revoked_at IS NULL",vec![(*id).into()]).await?;
+    let password = format!("spw_{}", state.secrets.session_token()?);
+    let token_id = Uuid::new_v4();
+    sql::exec(&tx,"INSERT INTO service_token(id,service_id,token_hash,label,writable,roles,expires_at,epoch,generated_password) SELECT $1,$2,$3,'Generated HTTP password',false,$4,$5,session_epoch,true FROM domain_security",vec![token_id.into(),(*id).into(),security::token_hash(&password).into(),json!(roles).into(),input.expires_at.into()]).await?;
+    audit(
+        &tx,
+        *id,
+        &access,
+        "service.password_generated",
+        current.revision,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(HttpResponse::Created()
+        .json(json!({"uuid":token_id,"password":password,"expires_at":input.expires_at})))
+}
+/// Revocation leaves ordinary API tokens and isolated Unix credentials intact.
+async fn delete_password(
+    actor: Operator,
+    state: web::Data<AppState>,
+    id: web::Path<Uuid>,
+) -> Result<HttpResponse, ApiError> {
+    let tx = state.db.begin().await?;
+    groups::lock_graph(&tx).await?;
+    let current = account(&tx, *id).await?;
+    let access = manage(&tx, &actor, &current, true, true).await?;
+    sql::exec(&tx,"UPDATE service_token SET revoked_at=now() WHERE service_id=$1 AND generated_password AND revoked_at IS NULL",vec![(*id).into()]).await?;
+    audit(
+        &tx,
+        *id,
+        &access,
+        "service.password_revoked",
+        current.revision,
+    )
+    .await?;
     tx.commit().await?;
     Ok(HttpResponse::NoContent().finish())
 }

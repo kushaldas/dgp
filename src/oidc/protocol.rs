@@ -2,6 +2,8 @@
 //!
 //! All issuance and grant inspection occurs under the directory graph lock.
 //! Token claims are data, never a substitute for the original live credential.
+mod service_grants;
+
 use super::*;
 use crate::auth::Access;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -70,6 +72,8 @@ async fn image(
 /// OAuth errors retain protocol codes; internal errors never disclose database data.
 #[derive(Debug, thiserror::Error)]
 enum Error {
+    #[error("invalid target resource")]
+    Target,
     #[error("invalid access token")]
     Bearer,
     #[error("{0}")]
@@ -85,6 +89,7 @@ impl From<DbErr> for Error {
 impl ResponseError for Error {
     fn status_code(&self) -> StatusCode {
         match self {
+            Self::Target => StatusCode::BAD_REQUEST,
             Self::Bearer => StatusCode::UNAUTHORIZED,
             Self::Protocol(e) => {
                 StatusCode::from_u16(e.code.http_status()).unwrap_or(StatusCode::BAD_REQUEST)
@@ -99,6 +104,9 @@ impl ResponseError for Error {
                 .insert_header(("Cache-Control", "no-store"))
                 .insert_header(("WWW-Authenticate", "Bearer error=\"invalid_token\""))
                 .json(json!({"error":"invalid_token"})),
+            Self::Target => HttpResponse::BadRequest()
+                .insert_header(("Cache-Control", "no-store"))
+                .json(json!({"error":"invalid_target"})),
             Self::Protocol(e) => response(e.to_response()),
             Self::Directory(ApiError::Unavailable) => HttpResponse::ServiceUnavailable()
                 .insert_header(("Cache-Control", "no-store"))
@@ -682,7 +690,12 @@ async fn grant<C: ConnectionTrait>(
         return Err(invalid());
     }
     let row=sql::one(db,"SELECT g.*,a.scopes AS artifact_scopes FROM oauth_artifact a JOIN oauth_grant g ON g.id=a.grant_id JOIN oauth_key k ON k.id=a.key_id WHERE a.token_hash=$1 AND a.kind=$2 AND NOT a.consumed AND a.expires_at>now() AND g.client_id=$3 AND NOT g.revoked AND g.expires_at>now() AND NOT k.signing_revoked AND NOT k.encryption_revoked",vec![security::token_hash(value).into(),kind.into(),app.id.into()]).await?.ok_or_else(invalid)?;
-    let hash = row.try_get("", "principal_hash")?;
+    let hash: String = row.try_get("", "principal_hash")?;
+    if row.try_get::<bool>("", "client_credentials")?
+        && app.service_hash.as_deref() != Some(hash.as_str())
+    {
+        return Err(invalid());
+    }
     let actor = match row.try_get::<String>("", "principal_kind")?.as_str() {
         "session" => Operator::Session(hash),
         "service" => Operator::Service(hash),
@@ -709,7 +722,7 @@ async fn grant<C: ConnectionTrait>(
     let expiry = if matches!(actor, Operator::Session(_)) {
         expiry.min(session_deadline(db, &access).await?)
     } else {
-        expiry
+        service_grants::deadline(db, &access, expiry).await?.1
     };
     Ok(Grant {
         id: row.try_get("", "id")?,
@@ -778,6 +791,29 @@ async fn token(
     let cors = cors_origin(&http, &app)?;
     let (provider, key) = provider(tx.as_ref(), &state, &app).await?;
     let mut provider = provider.with_token_use_store(Arc::new(TransactionReplay(tx.clone())));
+    if matches!(
+        param(&form, "grant_type"),
+        Some("client_credentials" | "urn:ietf:params:oauth:grant-type:token-exchange")
+    ) {
+        let mut result =
+            service_grants::issue(tx.as_ref(), &state, &http, &app, provider, key, &form).await?;
+        Arc::try_unwrap(tx)
+            .map_err(|_| ApiError::Unavailable)?
+            .commit()
+            .await?;
+        if cors.is_some() {
+            use tunnelbana_runtime::actix_web::http::header;
+            if let Some(origin) = http.headers().get(header::ORIGIN) {
+                result
+                    .headers_mut()
+                    .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
+            }
+            result
+                .headers_mut()
+                .insert(header::VARY, header::HeaderValue::from_static("Origin"));
+        }
+        return Ok(result);
+    }
     provider
         .authenticate_client(
             &form,

@@ -26,7 +26,7 @@ of this foundation; the deferred chapters will not be expanded for now.
 Prerequisites: Docker with Compose, and the existing Tunnelbana checkout beside
 this repository. Nothing needs to be installed in host Python or Rust.
 Tunnelbana must provide its reusable `ServerBuilder` library. This milestone uses
-commit `3aa4e20f962953b2efead8e511db9df3d81914e6`; DGP does not modify it. Cargo uses this path
+commit `4acc538ada14b289b4c29006dc3d94368baf8987`; DGP does not modify it. Cargo uses this path
 explicitly and mirrors its Pythonize patch. Builds verify the recorded upstream
 source hashes in `docs/tunnelbana-source.sha256`. See [ADR 0001](docs/adr/0001-foundation.md).
 

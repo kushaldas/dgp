@@ -158,6 +158,10 @@ def parser():
             emailed = commands.add_parser('send-reset-token'); emailed.add_argument('entry'); emailed.add_argument('--mail'); emailed.add_argument('--ttl',type=int,default=3600)
             reset = commands.add_parser('create-reset-token'); reset.add_argument('entry'); reset.add_argument('--ttl', type=int, default=3600)
         if entity == 'service-account':
+            credentials = commands.add_parser('credential').add_subparsers(dest='operation', required=True)
+            for operation in ['generate', 'status', 'delete']:
+                command = credentials.add_parser(operation); command.add_argument('entry')
+                if operation == 'generate': command.add_argument('--expires-at')
             for action in ['token-list', 'token-generate', 'token-destroy']:
                 op = commands.add_parser(action); op.add_argument('entry')
                 if action == 'token-generate':
@@ -183,9 +187,9 @@ def parser():
     oauth.add_parser('list')
     for operation in ['create', 'create-public']:
         command = oauth.add_parser(operation); command.add_argument('client'); command.add_argument('display_name'); command.add_argument('landing_url')
-    for operation in ['get', 'delete', 'show-basic-secret', 'reset-basic-secret', 'enable-pkce', 'warning-insecure-client-disable-pkce', 'enable-consent-prompt', 'disable-consent-prompt', 'enable-localhost-redirects', 'prefer-short-username', 'prefer-spn-username', 'warning-enable-legacy-crypto', 'disable-legacy-crypto', 'remove-image']:
+    for operation in ['get', 'delete', 'show-basic-secret', 'reset-basic-secret', 'enable-pkce', 'warning-insecure-client-disable-pkce', 'enable-consent-prompt', 'disable-consent-prompt', 'enable-localhost-redirects', 'prefer-short-username', 'prefer-spn-username', 'warning-enable-legacy-crypto', 'disable-legacy-crypto', 'remove-image', 'get-service-binding', 'remove-service-binding']:
         oauth.add_parser(operation).add_argument('client')
-    for operation in ['set-displayname', 'set-landing-url', 'add-redirect-url', 'delete-redirect-url', 'revoke-cryptographic-key', 'set-image']:
+    for operation in ['set-displayname', 'set-landing-url', 'add-redirect-url', 'delete-redirect-url', 'revoke-cryptographic-key', 'set-image', 'set-service-binding']:
         command = oauth.add_parser(operation); command.add_argument('client'); command.add_argument('value')
     for operation in ['set-refresh-token-expiry', 'rotate-cryptographic-keys']:
         command = oauth.add_parser(operation); command.add_argument('client'); command.add_argument('value', nargs='?')
@@ -212,6 +216,9 @@ def oauth_command(client, args):
     if operation in ('create', 'create-public'):
         return client.request('POST', base, {'name': args.client, 'config': {'display_name': args.display_name, 'landing_url': args.landing_url, 'public': operation == 'create-public'}})
     if operation == 'get': return client.request('GET', endpoint)
+    if operation == 'get-service-binding': return client.request('GET', endpoint + '/service-binding')
+    if operation == 'remove-service-binding': return client.request('DELETE', endpoint + '/service-binding')
+    if operation == 'set-service-binding': return client.request('POST', endpoint + '/service-binding', {'service_token': Path(args.value).read_text().strip()})
     if operation == 'set-image': return client.request('PUT', endpoint + '/image', Path(args.value).read_bytes())
     if operation == 'remove-image': return client.request('DELETE', endpoint + '/image')
     if operation == 'show-basic-secret': return client.request('GET', endpoint + '/secret')
@@ -377,6 +384,9 @@ def main(argv=None):
         emit(result, args.output); return
     if args.action == 'get': result = item
     elif args.action == 'delete': result = client.request('DELETE', target + '?revision=' + str(item['revision']))
+    elif args.action == 'credential':
+        if args.operation == 'status': result = [item for item in client.request('GET', target + '/tokens') if item.get('generated_password')]
+        else: result = client.request('POST' if args.operation == 'generate' else 'DELETE', target + '/generated-password', {'expires_at': args.expires_at} if args.operation == 'generate' else None)
     elif args.action == 'send-reset-token': result = client.request('POST', target + '/credential-reset-email', {'mail':args.mail,'ttl':args.ttl})
     elif args.action == 'create-reset-token': result = client.request('POST', target + '/credential-reset', {'ttl': args.ttl})
     elif args.action == 'token-list': result = client.request('GET', target + '/tokens')

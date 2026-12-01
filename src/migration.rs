@@ -17,6 +17,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261201_000006_unix::Migration),
             Box::new(m20261201_000007_mail::Migration),
             Box::new(m20261201_000008_oidc::Migration),
+            Box::new(m20261201_000009_service_oauth::Migration),
         ]
     }
 }
@@ -247,6 +248,33 @@ mod m20261201_000007_mail {
         }
         async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
             Err(DbErr::Custom("mail migrations are irreversible".into()))
+        }
+    }
+}
+
+/// Machine OAuth grants share the source API token's authority.
+mod m20261201_000009_service_oauth {
+    use super::*;
+    /// Register service bindings without rewriting OIDC history.
+    pub struct Migration;
+    impl MigrationName for Migration {
+        fn name(&self) -> &str {
+            "m20261201_000009_service_oauth"
+        }
+    }
+    #[async_trait::async_trait]
+    impl MigrationTrait for Migration {
+        async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+            manager
+                .get_connection()
+                .execute_unprepared(include_str!("../migrations/0009_service_oauth.sql"))
+                .await?;
+            Ok(())
+        }
+        async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+            Err(DbErr::Custom(
+                "machine OAuth migrations are irreversible".into(),
+            ))
         }
     }
 }

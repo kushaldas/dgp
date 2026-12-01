@@ -10,6 +10,7 @@ use crate::{
     policy::{CredentialClass, EffectivePolicy},
     sql,
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Duration, Utc};
 use sea_orm::{ConnectionTrait, FromQueryResult};
 use std::{collections::BTreeSet, future::Future, pin::Pin};
@@ -266,6 +267,7 @@ impl FromRequest for Operator {
     fn from_request(request: &HttpRequest, _: &mut Payload) -> Self::Future {
         let state = request.app_data::<web::Data<AppState>>().cloned();
         let supplied = extract_token(request);
+        let basic = basic_credentials(request).map(|pair| pair.map(|(name, _)| name));
         Box::pin(async move {
             let state = state.ok_or(ApiError::Unavailable)?;
             let value = supplied?;
@@ -273,6 +275,7 @@ impl FromRequest for Operator {
                 Self::Bootstrap
             } else if value
                 .strip_prefix("svc_")
+                .or_else(|| value.strip_prefix("spw_"))
                 .is_some_and(|token| state.secrets.verify_session(token))
             {
                 Self::Service(crate::security::token_hash(&value))
@@ -281,7 +284,22 @@ impl FromRequest for Operator {
             } else {
                 return Err(ApiError::Unauthorized);
             };
-            principal.access(&state.db).await?;
+            let access = principal.access(&state.db).await?;
+            if let Some(name) = basic? {
+                let matches = sql::one(
+                    &state.db,
+                    "SELECT id FROM service_account WHERE id=$1 AND name=$2 AND deleted_at IS NULL",
+                    vec![
+                        access.person.ok_or(ApiError::Unauthorized)?.into(),
+                        name.into(),
+                    ],
+                )
+                .await?
+                .is_some();
+                if !matches {
+                    return Err(ApiError::Unauthorized);
+                }
+            }
             Ok(principal)
         })
     }
@@ -293,6 +311,9 @@ pub(crate) fn extract_token(request: &HttpRequest) -> Result<String, ApiError> {
     if let Some(first) = headers.next() {
         if headers.next().is_some() {
             return Err(ApiError::Unauthorized);
+        }
+        if let Some((_, password)) = basic_credentials(request)? {
+            return Ok(password);
         }
         return first
             .to_str()
@@ -317,4 +338,37 @@ pub(crate) fn extract_token(request: &HttpRequest) -> Result<String, ApiError> {
         .cookie("__Host-dgp-session")
         .map(|c| c.value().to_owned())
         .ok_or(ApiError::Unauthorized)
+}
+
+/// HTTP Basic is restricted to generated service passwords, never user passwords
+/// or generic API tokens. Its username must match the authenticated live service.
+fn basic_credentials(request: &HttpRequest) -> Result<Option<(String, String)>, ApiError> {
+    let mut values = request.headers().get_all("authorization");
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(ApiError::Unauthorized);
+    }
+    let value = value.to_str().map_err(|_| ApiError::Unauthorized)?;
+    let Some((scheme, encoded)) = value.split_once(' ') else {
+        return Ok(None);
+    };
+    if !scheme.eq_ignore_ascii_case("Basic") {
+        return Ok(None);
+    }
+    if encoded.len() > 512 {
+        return Err(ApiError::Unauthorized);
+    }
+    let decoded = String::from_utf8(
+        STANDARD
+            .decode(encoded)
+            .map_err(|_| ApiError::Unauthorized)?,
+    )
+    .map_err(|_| ApiError::Unauthorized)?;
+    let (name, password) = decoded.split_once(':').ok_or(ApiError::Unauthorized)?;
+    if name.len() > 64 || !password.starts_with("spw_") || password.len() > 128 {
+        return Err(ApiError::Unauthorized);
+    }
+    Ok(Some((name.to_string(), password.to_string())))
 }
