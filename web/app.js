@@ -17,7 +17,7 @@ const action = fn => async event => {
   try { await fn(event); } catch (error) { if (event?.currentTarget?.id === 'login-form') { loginStep = 'name'; $('username').disabled = false; $('otp-step').hidden = true; $('password-step').hidden = true; $('login-password').value = ''; $('login-code').value = ''; $('login-submit').textContent = 'Continue'; } $('error').textContent = error.message; $('error').hidden = false; }
   finally { if (button) button.disabled = false; }
 };
-function show(name) { for (const id of ['signin', 'account', 'reset', 'editor']) $(id).hidden = id !== name; }
+function show(name) { for (const id of ['signin', 'account', 'reset', 'editor', 'recovery', 'signup']) $(id).hidden = id !== name; }
 function row(title, detail, buttonText, callback) {
   const wrapper = document.createElement('div'); wrapper.className = 'row';
   const text = document.createElement('div'), label = document.createElement('strong'), sub = document.createElement('small');
@@ -106,6 +106,8 @@ async function refreshEdits() {
   $('unix-password-section').hidden = !state.posix;
   $('commit').disabled = !state.unsaved || state.pending;
 }
+$('recovery-form').onsubmit = action(async () => { await api('/auth/recovery', 'POST', {mail:$('recovery-mail').value}); $('recovery-mail').value=''; inform('If this address is eligible, a recovery email will arrive shortly.'); });
+$('signup-form').onsubmit = action(async () => { await api('/auth/signup', 'POST', {name:$('signup-name').value,display_name:$('signup-display').value,mail:$('signup-mail').value}); inform('If this account can be created, a verification email will arrive shortly.'); });
 $('reset-form').onsubmit = action(async () => { const result = await api('/credential-updates', 'POST', { reset_token: $('reset-token').value.trim() }); $('reset-token').value = ''; await editor(result.token); });
 $('edit-credentials').onclick = action(async () => {
   const result = await api('/persons/' + session.person + '/credential-updates', 'POST'); await editor(result.token);
@@ -118,9 +120,30 @@ $('mfa-form').onsubmit = action(async () => { const result = await api('/credent
 $('totp-proof').onsubmit = action(async () => { const result = await api('/credential-updates/current/mfa/finish', 'POST', { code: $('enroll-code').value.trim() }, true); $('enroll-code').value = ''; $('totp-setup').hidden = true; $('totp-secret').textContent = ''; $('totp-uri').removeAttribute('href'); $('recovery-values').textContent = result.recovery_codes.join('\n'); $('recovery-codes').hidden = false; await refreshEdits(); });
 $('commit').onclick = action(async () => { await api('/credential-updates/current/commit', 'POST', undefined, true); dirty = false; editToken = null; $('recovery-values').textContent = ''; $('recovery-codes').hidden = true; if (session) await signedIn(); else show('signin'); inform('Credentials saved. You can now sign in.'); });
 $('cancel-edit').onclick = action(async () => { await api('/credential-updates/current', 'DELETE', undefined, true); dirty = false; editToken = null; $('recovery-values').textContent = ''; $('recovery-codes').hidden = true; if (session) await view('credentials'); else show('reset'); inform('Changes cancelled.'); });
+let enrollmentBusy = false;
+async function openEnrollmentLink() {
+  const signup = location.pathname.startsWith('/ui/signup');
+  if (!signup && !location.pathname.startsWith('/ui/reset')) return;
+  const token = new URLSearchParams(location.hash.slice(1)).get('token');
+  if (!token) return;
+  history.replaceState(null, '', signup ? '/ui/signup' : '/ui/reset');
+  if (dirty || enrollmentBusy) throw new Error('Finish or cancel your current credential changes before opening another enrollment link.');
+  enrollmentBusy = true;
+  try {
+    const reset = signup ? (await api('/auth/signup/verify', 'POST', {token})).reset_token : token;
+    const result = await api('/credential-updates', 'POST', {reset_token:reset});
+    await editor(result.token);
+  } finally { enrollmentBusy = false; }
+}
+window.addEventListener('hashchange', action(openEnrollmentLink));
 window.addEventListener('beforeunload', event => { if (dirty) { event.preventDefault(); event.returnValue = ''; } });
 (async () => {
   try { const response = await fetch('/branding', {cache:'no-store'}); if (response.ok) { const brand = await response.json(); document.querySelector('.brand').textContent = brand.display_name; document.title = brand.display_name + ' | Identity directory'; if (brand.has_image) { $('brand-image').src = '/branding/image'; $('brand-image').hidden = false; } } } catch { /* Sign-in remains available if presentation settings cannot be fetched. */ }
-  if (location.pathname.startsWith('/ui/reset')) { show('reset'); const token = new URLSearchParams(location.hash.slice(1)).get('token'); history.replaceState(null, '', '/ui/reset'); if (token) { $('reset-token').value = token; $('reset-form').requestSubmit(); } }
+  try { const features = await api('/auth/features'); $('recovery-link').hidden = !features.recovery; $('signup-link').hidden = !features.signup; } catch { /* Public forms remain optional. */ }
+  if (location.pathname.startsWith('/ui/recovery')) { show('recovery'); }
+  else if (location.pathname.startsWith('/ui/signup') || location.pathname.startsWith('/ui/reset')) {
+    show(location.pathname.startsWith('/ui/signup') ? 'signup' : 'reset');
+    await action(openEnrollmentLink)();
+  }
   else { try { await signedIn(); } catch { show('signin'); } }
 })();

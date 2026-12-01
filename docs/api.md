@@ -271,3 +271,49 @@ The status response includes safe existing credential/key metadata and pending
 host-credential summaries. A stricter password policy introduced before commit
 rejects a staged machine password that no longer meets its floor. Service API
 tokens cannot start an interactive credential-edit session.
+
+## Outgoing messages, recovery and signup
+
+`GET/PUT /system/mail` requires `domain_admins`; writes replace `enabled`,
+`allow_account_recovery`, `allow_signup` and the current revision. Public workflows
+are disabled initially and require mail to be enabled. `GET /auth/features`
+returns only the public form availability.
+
+`POST /persons/{uuid}/credential-reset-email` uses the ordinary live reset
+permissions and accepts optional `mail` and `ttl`. The destination must already
+be on the target account. The response is 202 with a message UUID, never the
+reset token. Removing the delivery address invalidates an unconsumed emailed
+capability. This also applies to an edit session already opened from that link.
+
+Queue administrators (`idm_message_admins`) use `GET /system/message-queue` with
+normal UUID pagination, GET by message UUID, POST `/{uuid}/sent` to suppress,
+POST `/{uuid}/resend` to requeue, and POST `/test` with a person UUID and optional
+existing mail address. Metadata includes recipient, template, attempts and times;
+it excludes bodies and embedded enrollment capabilities.
+
+A dedicated service account with `idm_message_senders` and a read-write token
+uses POST `/message-queue/claim` to lease one message for five minutes (204 when
+empty). The response contains message content and a random lease capability.
+POST `/{uuid}/ack` or `/{uuid}/retry` supplies that capability as `{"lease":"..."}`.
+Acknowledgement requires the current claiming API token, a live role, and the
+unexpired lease. Administrative changes invalidate outstanding leases. Failed
+delivery uses exponential retry delays capped at one hour. Retention is one week;
+worker polling removes expired messages. Delivery is at least once, with a stable
+SMTP Message-ID for retries.
+
+POST `/auth/recovery` with mail and POST `/auth/signup` with name, display_name and
+mail return the same 202 body for missing/taken/ineligible inputs. Both take at
+least 500 ms, rate-limit the actual network peer and mailbox, and never trust
+forwarded client-address headers. Ambiguous shared addresses are not recovered.
+These forms require explicit administrator opt-in. A signup verification token
+is posted to `/auth/signup/verify`; only mailbox proof creates a person, then
+returns a one-time enrollment capability. Verification replay is rejected and
+registration never creates an authenticated session. Token-bearing portal links
+use fragments and are removed from browser history immediately.
+
+The `dgp-mail-sender` command reads `deploy/mail-sender.example.toml`, using a
+protected API token file. `smtps://` verifies TLS before connecting to SMTP;
+`smtp://` requires successful verified STARTTLS before credentials or message
+contents. There is no plaintext fallback. Run one worker; leases also support
+recovery from a crashed worker. `deploy/mail-sender.Dockerfile` packages the worker
+without embedding configuration or credentials.

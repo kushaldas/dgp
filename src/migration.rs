@@ -15,6 +15,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261201_000004_services::Migration),
             Box::new(m20261201_000005_system::Migration),
             Box::new(m20261201_000006_unix::Migration),
+            Box::new(m20261201_000007_mail::Migration),
         ]
     }
 }
@@ -195,6 +196,31 @@ mod m20261201_000006_unix {
         }
         async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
             Err(DbErr::Custom("Unix migrations are irreversible".into()))
+        }
+    }
+}
+
+/// Durable outgoing messages and opt-in mailbox verification.
+mod m20261201_000007_mail {
+    use super::*;
+    /// Register private mail storage and workflow controls.
+    pub struct Migration;
+    impl MigrationName for Migration {
+        fn name(&self) -> &str {
+            "m20261201_000007_mail"
+        }
+    }
+    #[async_trait::async_trait]
+    impl MigrationTrait for Migration {
+        async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+            manager
+                .get_connection()
+                .execute_unprepared(include_str!("../migrations/0007_mail.sql"))
+                .await?;
+            Ok(())
+        }
+        async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+            Err(DbErr::Custom("mail migrations are irreversible".into()))
         }
     }
 }

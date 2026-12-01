@@ -155,6 +155,7 @@ def parser():
             for operation in ['set-password', 'delete-password']:
                 posix.add_parser(operation).add_argument('entry')
         if entity == 'person':
+            emailed = commands.add_parser('send-reset-token'); emailed.add_argument('entry'); emailed.add_argument('--mail'); emailed.add_argument('--ttl',type=int,default=3600)
             reset = commands.add_parser('create-reset-token'); reset.add_argument('entry'); reset.add_argument('--ttl', type=int, default=3600)
         if entity == 'service-account':
             for action in ['token-list', 'token-generate', 'token-destroy']:
@@ -167,6 +168,17 @@ def parser():
     graph = sub.add_parser('graph'); graph.add_argument('format', choices=['mermaid', 'graphviz'])
     schema = sub.add_parser('system').add_subparsers(dest='action', required=True)
     schema.add_parser('download-schema')
+    mail = schema.add_parser('mail').add_subparsers(dest='operation',required=True)
+    mail.add_parser('show')
+    configure_mail = mail.add_parser('configure')
+    configure_mail.add_argument('--enabled',action=argparse.BooleanOptionalAction,default=False)
+    configure_mail.add_argument('--recovery',action=argparse.BooleanOptionalAction,default=False)
+    configure_mail.add_argument('--signup',action=argparse.BooleanOptionalAction,default=False)
+    queue = schema.add_parser('message-queue').add_subparsers(dest='operation',required=True)
+    queue.add_parser('list')
+    for operation in ['get','mark-as-sent','resend']:
+        queue.add_parser(operation).add_argument('message')
+    test_mail = queue.add_parser('send-test-message'); test_mail.add_argument('entry'); test_mail.add_argument('--mail')
     return root
 
 
@@ -223,7 +235,18 @@ def main(argv=None):
     if args.command == 'self':
         emit(client.request('GET', '/api/v1/auth/session'), args.output); return
     if args.command == 'system':
-        emit(client.request('GET', '/openapi.json'), args.output); return
+        if args.action == 'download-schema': result = client.request('GET','/openapi.json')
+        elif args.action == 'mail':
+            current = client.request('GET','/api/v1/system/mail')
+            result = current if args.operation == 'show' else client.request('PUT','/api/v1/system/mail',{'revision':current['revision'],'enabled':args.enabled,'allow_account_recovery':args.recovery,'allow_signup':args.signup})
+        else:
+            base = '/api/v1/system/message-queue'
+            if args.operation == 'list': result = list(client.collection(base))
+            elif args.operation == 'send-test-message': result = client.request('POST',base+'/test',{'person':resolve(client,'persons',args.entry)['uuid'],'mail':args.mail})
+            else:
+                endpoint = base + '/' + str(UUID(args.message))
+                result = client.request('GET',endpoint) if args.operation == 'get' else client.request('POST',endpoint+('/sent' if args.operation=='mark-as-sent' else '/resend'))
+        emit(result,args.output); return
     if args.command == 'raw':
         data = None
         if args.data_file:
@@ -290,6 +313,7 @@ def main(argv=None):
         emit(result, args.output); return
     if args.action == 'get': result = item
     elif args.action == 'delete': result = client.request('DELETE', target + '?revision=' + str(item['revision']))
+    elif args.action == 'send-reset-token': result = client.request('POST', target + '/credential-reset-email', {'mail':args.mail,'ttl':args.ttl})
     elif args.action == 'create-reset-token': result = client.request('POST', target + '/credential-reset', {'ttl': args.ttl})
     elif args.action == 'token-list': result = client.request('GET', target + '/tokens')
     elif args.action == 'token-generate': result = client.request('POST', target + '/tokens', {'label': args.label, 'expires_at': args.expires_at, 'readwrite': args.readwrite, 'compact': args.compact})

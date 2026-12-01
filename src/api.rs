@@ -149,6 +149,7 @@ pub fn configure(routes: &mut web::ServiceConfig) {
                 .configure(crate::login::configure)
                 .configure(crate::services::configure)
                 .configure(crate::unix::configure)
+                .configure(crate::mail::configure)
                 .configure(crate::system::configure)
                 .configure(crate::branding::configure)
                 .route("/schema", web::get().to(crate::schema::inspect))

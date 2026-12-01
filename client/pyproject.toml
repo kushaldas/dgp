@@ -9,6 +9,7 @@ unix = ["cryptography>=46"]
 
 [project.scripts]
 dgpctl = "dgpctl:main"
+dgp-mail-sender = "dgp_mail_sender:main"
 dgp-unixd = "dgp_unix:main"
 dgp-authorized-keys = "dgp_unix:authorized_keys_main"
 
@@ -17,4 +18,4 @@ requires = ["setuptools>=80"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-py-modules = ["dgp_client", "dgpctl", "dgp_unix"]
+py-modules = ["dgp_client", "dgpctl", "dgp_unix", "dgp_mail_sender"]

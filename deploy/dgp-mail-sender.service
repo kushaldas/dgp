@@ -1,0 +1,18 @@
+[Unit]
+Description=DGP outgoing mail sender
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/dgp-mail-sender --config /etc/dgp/mail-sender.toml
+DynamicUser=yes
+LoadCredential=api-token:/etc/dgp/mail-sender-token
+LoadCredential=smtp-password:/etc/dgp/smtp-password
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

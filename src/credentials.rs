@@ -279,7 +279,11 @@ struct Edit {
 }
 
 /// Lock and revalidate the reset or named-session authority before every edit step.
-async fn edit(tx: &DatabaseTransaction, token: &str) -> Result<Edit, ApiError> {
+async fn edit(
+    tx: &DatabaseTransaction,
+    secrets: &crate::security::Secrets,
+    token: &str,
+) -> Result<Edit, ApiError> {
     if token.len() > 128 {
         return Err(ApiError::Unauthorized);
     }
@@ -297,10 +301,49 @@ async fn edit(tx: &DatabaseTransaction, token: &str) -> Result<Edit, ApiError> {
     let reset: Option<String> = row.try_get("", "reset_hash")?;
     let session: Option<Uuid> = row.try_get("", "session_id")?;
     if let Some(reset) = &reset {
-        let reset_row = sql::one(tx, "SELECT actor FROM credential_reset WHERE token_hash=$1 AND consumed_at IS NULL AND expires_at>now()", vec![reset.clone().into()]).await?.ok_or(ApiError::Unauthorized)?;
+        let reset_row = sql::one(tx, "SELECT actor,delivery_mail_hash FROM credential_reset WHERE token_hash=$1 AND consumed_at IS NULL AND expires_at>now()", vec![reset.clone().into()]).await?.ok_or(ApiError::Unauthorized)?;
         let actor: String = reset_row.try_get("", "actor")?;
-        // Invitations issued by a named administrator retain current reset authority.
-        if actor != "bootstrap" {
+        // Emailed capabilities cease to work if their delivery address is removed.
+        if let Some(expected) = reset_row.try_get::<Option<String>>("", "delivery_mail_hash")? {
+            let row = sql::one(
+                tx,
+                "SELECT mail FROM person WHERE id=$1",
+                vec![person.into()],
+            )
+            .await?
+            .ok_or(ApiError::Unauthorized)?;
+            let addresses: Value = row.try_get("", "mail")?;
+            if !addresses.as_array().is_some_and(|values| {
+                values
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|mail| secrets.name_hash(&mail.to_lowercase()) == expected)
+            }) {
+                return Err(ApiError::Unauthorized);
+            }
+        }
+        // Mailbox proof is enabled explicitly; it never inherits an administrator's role.
+        if matches!(actor.as_str(), "mail-recovery" | "mail-signup") {
+            let settings = sql::one(
+                tx,
+                "SELECT mail_enabled,allow_account_recovery,allow_signup FROM domain_config",
+                vec![],
+            )
+            .await?
+            .ok_or(ApiError::Unavailable)?;
+            let allowed = settings.try_get::<bool>("", "mail_enabled")?
+                && settings.try_get::<bool>(
+                    "",
+                    if actor == "mail-recovery" {
+                        "allow_account_recovery"
+                    } else {
+                        "allow_signup"
+                    },
+                )?;
+            if !allowed {
+                return Err(ApiError::Forbidden);
+            }
+        } else if actor != "bootstrap" {
             let issuer = Uuid::parse_str(&actor).map_err(|_| ApiError::Unavailable)?;
             sql::one(tx,"SELECT id FROM dgp_live_account WHERE id=$1 AND (valid_from IS NULL OR valid_from<=now()) AND (expires_at IS NULL OR expires_at>now())",vec![issuer.into()]).await?.ok_or(ApiError::Unauthorized)?;
             let roles = groups::memberships(tx, issuer).await?;
@@ -361,7 +404,7 @@ async fn update_status(
     token: EditToken,
 ) -> Result<HttpResponse, ApiError> {
     let tx = state.db.begin().await?;
-    let edit = edit(&tx, &token.0).await?;
+    let edit = edit(&tx, &state.secrets, &token.0).await?;
     let existing=sql::all(&tx,"SELECT id,label,kind FROM credential WHERE person_id=$1 AND revoked_at IS NULL ORDER BY created_at",vec![edit.person.into()]).await?.iter().map(|r|Ok(json!({"uuid":r.try_get::<Uuid>("","id")?,"label":r.try_get::<String>("","label")?,"kind":r.try_get::<String>("","kind")?}))).collect::<Result<Vec<_>,sea_orm::DbErr>>()?;
     let posix = sql::one(
         &tx,
@@ -378,7 +421,7 @@ async fn update_status(
 /// Cancel pending credentials without consuming the invitation or changing live data.
 async fn cancel(state: web::Data<AppState>, token: EditToken) -> Result<HttpResponse, ApiError> {
     let tx = state.db.begin().await?;
-    let edit = edit(&tx, &token.0).await?;
+    let edit = edit(&tx, &state.secrets, &token.0).await?;
     sql::exec(
         &tx,
         "DELETE FROM credential_update WHERE token_hash=$1",
@@ -493,7 +536,7 @@ async fn mfa_start(
 ) -> Result<HttpResponse, ApiError> {
     label(&input.label)?;
     let tx = state.db.begin().await?;
-    let mut edit = edit(&tx, &token.0).await?;
+    let mut edit = edit(&tx, &state.secrets, &token.0).await?;
     check_password(&tx, edit.person, &input.password, 10).await?;
     let secret = totp_rs::Secret::from(security::random::<20>()?).to_base32();
     let password = security::hash_password(input.password.clone()).await?;
@@ -535,7 +578,7 @@ async fn mfa_finish(
     input: web::Json<Code>,
 ) -> Result<HttpResponse, ApiError> {
     let tx = state.db.begin().await?;
-    let mut edit = edit(&tx, &token.0).await?;
+    let mut edit = edit(&tx, &state.secrets, &token.0).await?;
     let mut pending = edit
         .pending
         .take()
@@ -597,7 +640,7 @@ async fn passkey_start(
 ) -> Result<HttpResponse, ApiError> {
     label(&input.label)?;
     let tx = state.db.begin().await?;
-    let mut edit = edit(&tx, &token.0).await?;
+    let mut edit = edit(&tx, &state.secrets, &token.0).await?;
     let (name, display) = live_person(&tx, edit.person).await?;
     let rows = sql::all(&tx, "SELECT material FROM credential WHERE person_id=$1 AND kind='passkey' AND revoked_at IS NULL LIMIT 64", vec![edit.person.into()]).await?;
     let mut exclude = Vec::new();
@@ -630,7 +673,7 @@ async fn passkey_finish(
     input: web::Json<RegisterPublicKeyCredential>,
 ) -> Result<HttpResponse, ApiError> {
     let tx = state.db.begin().await?;
-    let mut edit = edit(&tx, &token.0).await?;
+    let mut edit = edit(&tx, &state.secrets, &token.0).await?;
     let pending = edit
         .pending
         .take()
@@ -699,7 +742,7 @@ async fn remove(
     input: web::Json<Remove>,
 ) -> Result<HttpResponse, ApiError> {
     let tx = state.db.begin().await?;
-    let mut edit = edit(&tx, &token.0).await?;
+    let mut edit = edit(&tx, &state.secrets, &token.0).await?;
     if let Some(index) = edit
         .staged
         .add
@@ -727,7 +770,7 @@ async fn remove(
 /// Atomically activate a complete edit and destroy its invitation and all sibling edits.
 async fn commit(state: web::Data<AppState>, token: EditToken) -> Result<HttpResponse, ApiError> {
     let tx = state.db.begin().await?;
-    let edit = edit(&tx, &token.0).await?;
+    let edit = edit(&tx, &state.secrets, &token.0).await?;
     if edit.pending.is_some() {
         return Err(ApiError::Invalid(
             "finish or cancel the pending credential before committing",
@@ -900,7 +943,7 @@ async fn stage_ssh(
         .map(|value| crate::unix::validated_key(&input.label, value))
         .transpose()?;
     let tx = state.db.begin().await?;
-    let mut edit = edit(&tx, &token.0).await?;
+    let mut edit = edit(&tx, &state.secrets, &token.0).await?;
     if edit.staged.ssh.len() >= 64 && !edit.staged.ssh.contains_key(&input.label) {
         return Err(ApiError::Invalid("at most 64 SSH edits per session"));
     }
@@ -922,7 +965,7 @@ async fn stage_unix_password(
     input: web::Json<UnixPasswordInput>,
 ) -> Result<HttpResponse, ApiError> {
     let tx = state.db.begin().await?;
-    let mut edit = edit(&tx, &token.0).await?;
+    let mut edit = edit(&tx, &state.secrets, &token.0).await?;
     let mut staged = UnixPasswordStage {
         material: None,
         length: 0,

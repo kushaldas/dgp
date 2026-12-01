@@ -1,0 +1,14 @@
+# The supplied systemd unit supplies CREDENTIALS_DIRECTORY. In a container,
+# replace these two paths with the mounted token/password files.
+uri = "https://identity.example.com"
+ca_path = "/etc/dgp/ca.pem"
+token_path = "${CREDENTIALS_DIRECTORY}/api-token"
+instance_display_name = "Example Identity"
+mail_from_address = "identity@example.com"
+mail_reply_to_address = "identity-desk@example.com"
+mail_relay = "smtps://smtp.example.com"
+mail_username = "identity@example.com"
+mail_password_path = "${CREDENTIALS_DIRECTORY}/smtp-password"
+poll_seconds = 5
+mail_connect_timeout_seconds = 15
+# smtp_ca_path = "/etc/dgp/smtp-ca.pem"

@@ -25,6 +25,8 @@
         <button type="submit" id="login-submit" class="primary">Continue</button>
       </form>
       <p><a href="/ui/reset">Use an enrollment or recovery link</a></p>
+      <p><a id="recovery-link" href="/ui/recovery" hidden>Recover your account by email</a></p>
+      <p><a id="signup-link" href="/ui/signup" hidden>Create an account</a></p>
     </section>
     <section id="account" hidden>
       <div class="page-heading"><div><p class="eyebrow">YOUR ACCOUNT</p><h1 id="account-title">Profile</h1></div><div><span id="privilege">Read-only session</span> <button id="elevate">Enable changes</button></div></div>
@@ -37,6 +39,14 @@
       </form></section>
       <section id="credentials-view" hidden><p>Keep a spare passkey and store recovery codes somewhere safe.</p><div id="credential-list"></div><button id="edit-credentials" class="primary">Manage credentials</button></section>
       <section id="sessions-view" hidden><p>Review the sessions connected to your account.</p><div id="session-list"></div></section>
+    </section>
+    <section id="recovery" class="narrow" hidden>
+      <p class="eyebrow">ACCOUNT ACCESS</p><h1>Recover your account</h1><p>Enter an email address already on your account. If recovery is available, we will email a link to enroll credentials.</p>
+      <form id="recovery-form"><label for="recovery-mail">Account email address</label><input id="recovery-mail" type="email" autocomplete="email" maxlength="254" required><button class="primary">Request recovery email</button></form><p><a href="/ui">Return to sign in</a></p>
+    </section>
+    <section id="signup" class="narrow" hidden>
+      <p class="eyebrow">NEW ACCOUNT</p><h1>Create an account</h1><p>Verify your email address, then enroll a passkey or authenticator.</p>
+      <form id="signup-form"><label for="signup-name">New account name</label><input id="signup-name" autocomplete="username" maxlength="64" required pattern="[a-zA-Z][a-zA-Z0-9_.-]{0,63}"><label for="signup-display">Your display name</label><input id="signup-display" autocomplete="name" maxlength="256" required><label for="signup-mail">Your email address</label><input id="signup-mail" type="email" autocomplete="email" maxlength="254" required><button class="primary">Request verification email</button></form><p><a href="/ui">Return to sign in</a></p>
     </section>
     <section id="reset" class="narrow" hidden>
       <p class="eyebrow">ACCOUNT ACCESS</p><h1>Enroll your credentials</h1><p>Enter the token from your enrollment or recovery link.</p>

@@ -100,5 +100,21 @@ route('/unix/ssh/{entry}','get','Resolve SSH keys for a valid account',public=Tr
 route('/unix/authenticate','post','Prove a machine password without creating a web session',obj({'name':text,'password':{'type':'string','writeOnly':True}},['name','password']),public=True)
 route('/credential-updates/current/ssh','put','Stage labeled SSH key addition or removal',obj({'label':text,'public_key':{'type':['string','null']}},['label']),edit=True)
 route('/credential-updates/current/unix-password','put','Stage machine password change or removal',obj({'password':{'type':['string','null'],'writeOnly':True}},[]),edit=True)
+route('/system/mail','get','Inspect optional outgoing mail and public account workflows')
+route('/system/mail','put','Configure outgoing mail and optional public forms',obj({'enabled':{'type':'boolean'},'allow_account_recovery':{'type':'boolean'},'allow_signup':{'type':'boolean'},'revision':{'type':'integer'}},['enabled','allow_account_recovery','allow_signup','revision']))
+route('/system/message-queue','get','Inspect outgoing message metadata',page=True)
+route('/system/message-queue/{id}','get','Inspect one message without bearer contents')
+route('/system/message-queue/test','post','Queue a delivery test to an account address',obj({'person':uuid,'mail':{'type':['string','null']}},['person']),status='202')
+for action in ['sent','resend']:
+ route('/system/message-queue/{id}/'+action,'post','Change queued message delivery state',status='204')
+route('/message-queue/claim','post','Lease one message to a dedicated sender token')
+paths['/api/v1/message-queue/claim']['post']['responses']['204']={'description':'No due message'}
+for action in ['ack','retry']:
+ route('/message-queue/{id}/'+action,'post','Complete or retry a current message lease',obj({'lease':{'type':'string','writeOnly':True}},['lease']),status='204')
+route('/persons/{id}/credential-reset-email','post','Queue an enrollment link to an existing account address',obj({'mail':{'type':['string','null']},'ttl':{'type':'integer','minimum':1,'maximum':86400,'default':3600}}),status='202')
+route('/auth/features','get','Discover enabled public account forms',public=True)
+route('/auth/recovery','post','Request an enumeration-resistant recovery email',obj({'mail':text},['mail']),public=True,status='202')
+route('/auth/signup','post','Request mailbox verification for an optional public account',obj({'name':text,'display_name':text,'mail':text},['name','display_name','mail']),public=True,status='202')
+route('/auth/signup/verify','post','Verify a mailbox and obtain an enrollment capability',obj({'token':{'type':'string','writeOnly':True}},['token']),public=True,status='201')
 doc={'openapi':'3.1.0','info':{'title':'DGP Directory API','version':'0.1.0','description':'Versioned directory API. Sessions start read-only; reauthenticate with the original credential before writes. Personal data is projected according to current roles.'},'servers':[{'url':'/'}],'security':[{'bearer':[]},{'sessionCookie':[]}],'paths':paths,'components':{'securitySchemes':{'bearer':{'type':'http','scheme':'bearer'},'sessionCookie':{'type':'apiKey','in':'cookie','name':'__Host-dgp-session'},'credentialUpdate':{'type':'apiKey','in':'header','name':'X-DGP-Credential-Update'}},'schemas':schemas}}
 Path('docs/openapi.json').write_text(json.dumps(doc,indent=2)+'\n')

@@ -8,7 +8,8 @@ management, inherited policies, staged passkey and password/TOTP enrollment,
 read-only sessions with reauthentication for writes, PII projections, owned service
 accounts and API tokens, a simple white account portal, a Python CLI, and OpenAPI
 with self-hosted Swagger UI, domain branding and name policy, database maintenance,
-and [POSIX/SSH host integration](docs/unix.md). Protocol integrations and the other remaining work
+[POSIX/SSH host integration](docs/unix.md), and queued email with opt-in recovery
+and verified public signup. Protocol integrations and the other remaining work
 are tracked explicitly below.
 
 The files in [features/](features/README.md) describe the target platform. They

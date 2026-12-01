@@ -10,11 +10,11 @@ solely because its foundation exists.
 | 01 Accounts | Person CRUD/search, UUIDs, aliases, PII projection, history, validity, revisions, recycling and controlled self-service; service accounts implemented; anonymous, configurable denied names and keyed name memorials implemented |
 | 02 Groups | Group CRUD, shared namespace, nested/automatic membership, concurrent cycle rejection, built-in roles, live delegation and privileged-descendant protection implemented; CLI graph export available |
 | 03 Credentials | Staged passkeys/password-TOTP, recovery codes, single-use enrollment, encrypted material, soft locks and revocation implemented; attestation, scoped legacy credentials, certificate auth and legacy imports pending; mandatory breach-list imports and separate machine passwords implemented |
-| 04 Authentication | Named read-only sessions, same-credential step-up, live policy/validity checks, revocation, domain epoch and bootstrap retirement implemented; public signup, inbound federation and identity verification pending |
+| 04 Authentication | Named read-only sessions, same-credential step-up, live policy/validity checks, revocation, domain epoch and bootstrap retirement implemented; verified public signup and email recovery implemented; inbound federation and identity verification pending |
 | 05 Account policy | Validated strict composition; session/privilege expiry, credential strength, password floors and result limits enforced; attestation and legacy fallback enforcement await their credential paths |
 | 06 Roles/access | Built-in capability evaluation, transaction-time rechecks, PII/mail projections and high-privilege delegation/recovery protection implemented; custom profiles and additional integration capabilities pending |
 | 07 Service accounts | Owned service CRUD, compact signed read-only/write tokens, issuance ceilings, live membership, expiry and individual revocation implemented; generated passwords and OAuth exchanges pending |
-| 08 User portal | Simple white portal with real passkey/MFA sign-in, step-up, profile editing, credential staging/commit/cancel and sessions; application launch/consent, device invitations and email recovery pending |
+| 08 User portal | Simple white portal with real passkey/MFA sign-in, step-up, profile editing, credential staging/commit/cancel and sessions; staged SSH/machine credentials and mailbox recovery/signup implemented; application launch/consent and device invitations pending |
 | 09 OIDC | Upstream runtime available; DGP plugins disabled until real auth, policy and shared stores exist |
 | 10 LDAP | Pending |
 | 11 Unix/Linux | POSIX identities/private groups, isolated passwords, encrypted bounded offline cache, local-file precedence, native glibc NSS/PAM adapters and Debian container tests implemented; TPM, local group grafts, home aliases and additional distributions pending |
@@ -27,7 +27,7 @@ solely because its foundation exists.
 | 18 Recycle bin | Deferred by request; retain the existing person recycle/inspect/revive behavior needed by account deletion, with no further expansion or automatic purge for now |
 | 19 Maintenance | Explicit schema migration, startup origin/schema checks, database verification, upgrade check, reindex, vacuum and explicit domain rename implemented |
 | 20 Monitoring | Public DB readiness and runtime logging; metrics, OTel and auth-event stream pending |
-| 21 Email | Pending |
+| 21 Email | Encrypted transactional queue, dedicated sender leases, metadata administration, retry/retention, verified SMTP/STARTTLS worker, reset delivery, public recovery and verified signup implemented and tested against a real container SMTP sink |
 | 22 Branding | Simple white portal, domain display name, validated static image, local CSS overrides and seasonal preference implemented; per-application images await client registration |
 | 23 CLI/API | Python 3.15 client/CLI, instance/session stores, structured account/group/service operations, raw mode, graph output, OpenAPI and local Swagger UI implemented; broader integration commands and OAuth tester pending |
 | 24 Hardening | Deferred by request; retain the foundation's TLS, secret handling, bounded requests and container defaults |
