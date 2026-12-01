@@ -920,3 +920,27 @@ additional previews return 429 with `Retry-After: 60`, and starting a replacemen
 edit does not reset that quota. Only account UUID, window start and count are
 stored. The portal debounces previews and discards stale responses. The
 interactive credential CLI exposes `strength` with a private password prompt.
+
+
+### Structured policy and domain administration in the CLI
+
+`group account-policy show|enable|disable GROUP` manages the existing explicit
+policy contribution. Each documented policy field has a hyphenated setter and
+`reset-` command, for example `group account-policy auth-expiry TEAM 3600` and
+`group account-policy reset-auth-expiry TEAM`. Setters preserve other fields and
+use the original group revision. `webauthn-attestation-ca-list GROUP [PROFILE...]`
+selects approved profile names; an empty selection denies passkeys, while reset
+restores inheritance. Server authority, policy validation and revision conflicts
+remain authoritative.
+
+`system domain show|set-displayname|set-allow-easter-eggs|set-hmac-name-feature`
+uses the revisioned domain endpoint and preserves unmodified settings.
+`set-image FILE` / `remove-image` use the validated binary image API.
+`system denied-names list|set [NAME...]` lists or explicitly replaces configurable
+names; reserved names remain protected. There is deliberately no read/merge/write
+add command over that endpoint's unversioned replacement contract.
+
+`schema class list|get TYPE` and `schema attribute search TEXT` inspect the
+server's supported request schemas. `system api download-schema` is an alias for
+`system download-schema`. Schema commands require normal authenticated API access;
+they do not change the schema or expose database internals.

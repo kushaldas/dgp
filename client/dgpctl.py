@@ -126,6 +126,12 @@ def parser():
     session = sub.add_parser('session').add_subparsers(dest='action', required=True)
     for action in ['list', 'cleanup']:
         session.add_parser(action)
+    catalog = sub.add_parser('schema').add_subparsers(dest='action', required=True)
+    classes = catalog.add_parser('class').add_subparsers(dest='operation', required=True)
+    classes.add_parser('list')
+    classes.add_parser('get').add_argument('entry')
+    attributes = catalog.add_parser('attribute').add_subparsers(dest='operation', required=True)
+    attributes.add_parser('search').add_argument('prefix')
     self_commands = sub.add_parser('self').add_subparsers(dest='action', required=True)
     self_commands.add_parser('whoami')
     identify=self_commands.add_parser('identify-user').add_subparsers(dest='operation',required=True)
@@ -147,6 +153,16 @@ def parser():
         create = commands.add_parser('create'); create.add_argument('entry'); create.add_argument('display_name')
         if entity == 'service-account': create.add_argument('manager')
         if entity == 'group':
+            policy = commands.add_parser('account-policy').add_subparsers(dest='operation', required=True)
+            for operation in ['show', 'enable', 'disable']:
+                policy.add_parser(operation).add_argument('entry')
+            for field in ['auth-expiry','privilege-expiry','password-minimum-length','credential-type-minimum','webauthn-attestation-ca-list','limit-search-max-results','limit-search-max-filter-test','allow-primary-cred-fallback']:
+                command = policy.add_parser(field); command.add_argument('entry')
+                if field == 'webauthn-attestation-ca-list': command.add_argument('value', nargs='*', help='Approved trust profile names; no names denies all passkeys')
+                elif field == 'credential-type-minimum': command.add_argument('value', choices=['any','mfa','passkey','attested_passkey'])
+                elif field == 'allow-primary-cred-fallback': command.add_argument('value', choices=['true','false'])
+                else: command.add_argument('value', type=int)
+                policy.add_parser('reset-'+field).add_argument('entry')
             create.add_argument('--manager')
             for action in ['list-members', 'add-members', 'remove-members']:
                 op = commands.add_parser(action); op.add_argument('entry')
@@ -193,6 +209,15 @@ def parser():
     graph = sub.add_parser('graph'); graph.add_argument('format', choices=['mermaid', 'graphviz'])
     schema = sub.add_parser('system').add_subparsers(dest='action', required=True)
     schema.add_parser('download-schema')
+    schema.add_parser('api').add_subparsers(dest='operation', required=True).add_parser('download-schema')
+    domain = schema.add_parser('domain').add_subparsers(dest='operation', required=True)
+    for operation in ['show','remove-image']: domain.add_parser(operation)
+    for operation in ['set-displayname','set-image']: domain.add_parser(operation).add_argument('value')
+    for operation in ['set-allow-easter-eggs','set-hmac-name-feature']:
+        domain.add_parser(operation).add_argument('value', choices=['true','false'])
+    denied = schema.add_parser('denied-names').add_subparsers(dest='operation', required=True)
+    denied.add_parser('list')
+    denied.add_parser('set', help='Explicitly replace the entire configurable list').add_argument('names', nargs='*')
     attestation = schema.add_parser('attestation').add_subparsers(dest='operation', required=True)
     attestation.add_parser('list')
     for operation in ['get', 'create', 'update', 'delete']:
@@ -457,8 +482,31 @@ def main(argv=None):
             elif args.operation == 'generate': result = client.request('POST', base, {'application':args.application,'label':args.label})
             else: result = client.request('DELETE', base + '/' + str(UUID(args.credential)))
         emit(result, args.output); return
+    if args.command == 'schema':
+        definitions = client.request('GET', '/api/v1/schema')
+        if args.action == 'class':
+            if args.operation == 'list': result = [{'name':name, 'schema':value} for name,value in sorted(definitions.items())]
+            else:
+                if args.entry not in definitions: raise ApiError('Schema type not found.', 404)
+                result = {'name':args.entry,'schema':definitions[args.entry]}
+        else:
+            result = [{'class':name,'attribute':attribute,'schema':value} for name,definition in sorted(definitions.items()) for attribute,value in sorted(definition.get('properties',{}).items()) if args.prefix.casefold() in attribute.casefold()]
+        emit(result,args.output);return
     if args.command == 'system':
-        if args.action == 'download-schema': result = client.request('GET','/openapi.json')
+        if args.action in ('download-schema','api'): result = client.request('GET','/openapi.json')
+        elif args.action == 'denied-names':
+            result = client.request('GET','/api/v1/system/denied-names') if args.operation == 'list' else client.request('PUT','/api/v1/system/denied-names',{'names':args.names})
+        elif args.action == 'domain':
+            base = '/api/v1/system/domain'
+            if args.operation == 'show': result = client.request('GET',base)
+            elif args.operation == 'set-image': result = client.request('PUT',base+'/image',Path(args.value).read_bytes())
+            elif args.operation == 'remove-image': result = client.request('DELETE',base+'/image')
+            else:
+                current = client.request('GET',base)
+                body = {key:current[key] for key in ('display_name','allow_easter_eggs','hmac_name_feature','revision')}
+                field = {'set-displayname':'display_name','set-allow-easter-eggs':'allow_easter_eggs','set-hmac-name-feature':'hmac_name_feature'}[args.operation]
+                body[field] = args.value if field == 'display_name' else args.value == 'true'
+                result = client.request('PUT',base,body)
         elif args.action == 'attestation':
             base = '/api/v1/system/attestation'
             endpoint = base + '/' + quote(getattr(args, 'profile', ''), safe='')
@@ -549,7 +597,23 @@ def main(argv=None):
         emit(client.request('GET', '/api/v1/entries/' + value['uuid'] + '/posix'), args.output); return
     item = resolve(client, collection, args.entry)
     target = base + '/' + item['uuid']
-    if args.action == 'posix':
+    if args.action == 'account-policy':
+        if args.operation == 'show': result = {key:item[key] for key in ('uuid','name','revision','policy')}
+        else:
+            endpoint = target + '/policy?revision=' + str(item['revision'])
+            if args.operation == 'disable': result = client.request('DELETE', endpoint)
+            else:
+                policy = {key:value for key,value in (item['policy'] or {}).items() if value is not None}
+                if args.operation != 'enable':
+                    reset = args.operation.startswith('reset-')
+                    field = (args.operation[6:] if reset else args.operation).replace('-','_')
+                    value = None if reset else args.value
+                    if field == 'allow_primary_cred_fallback' and not reset: value = value == 'true'
+                    if reset: policy.pop(field, None)
+                    else: policy[field] = value
+                result = client.request('PUT', endpoint, policy)
+        emit(result, args.output); return
+    elif args.action == 'posix':
         endpoint = '/api/v1/entries/' + item['uuid']
         if args.operation == 'show':
             result = client.request('GET', endpoint + '/posix')

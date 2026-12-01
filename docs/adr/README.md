@@ -24,3 +24,4 @@
 | [0020](0020-experimental-admin-ui.md) | Experimental forms over existing directory authority and revisions | Accepted |
 | [0021](0021-attested-passkeys.md) | Manufacturer trust and live attested-passkey policy | Accepted |
 | [0022](0022-password-feedback.md) | Shared password enforcement and private live guidance | Accepted |
+| [0023](0023-structured-policy-cli.md) | Structured policy, domain and schema CLI commands | Accepted |
