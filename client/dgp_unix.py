@@ -7,6 +7,7 @@ failure permits offline use, and both cache age and account validity still apply
 
 import argparse
 import base64
+import ctypes
 import datetime as dt
 import hashlib
 import hmac
@@ -413,6 +414,20 @@ class Provider:
         raise ApiError('Operation not permitted.', 403)
 
 
+def peer_uid(connection):
+    """Use kernel credentials, never request JSON, to authorize local peers."""
+    if sys.platform.startswith('freebsd'):
+        library = ctypes.CDLL(None, use_errno=True)
+        library.getpeereid.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint)]
+        library.getpeereid.restype = ctypes.c_int
+        uid, gid = ctypes.c_uint(), ctypes.c_uint()
+        if library.getpeereid(connection.fileno(), ctypes.byref(uid), ctypes.byref(gid)) != 0:
+            raise ApiError('Cannot establish local peer credentials.', 403)
+        return uid.value
+    _, uid, _ = struct.unpack('3i', connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    return uid
+
+
 class Handler(socketserver.StreamRequestHandler):
     """One bounded request per connection; errors never include submitted secrets."""
 
@@ -423,7 +438,7 @@ class Handler(socketserver.StreamRequestHandler):
             if len(data) > MAX_MESSAGE or not data.endswith(b'\n'):
                 raise ApiError('Request too large.', 400)
             request = json.loads(data)
-            _, uid, _ = struct.unpack('3i', self.connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            uid = peer_uid(self.connection)
             response = {'result': self.server.provider.dispatch(request, uid)}
         except ApiError as error:
             response = {'error': str(error), 'status': error.status}

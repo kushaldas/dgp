@@ -4,7 +4,8 @@ Linux host integration
 DGP's Unix client provides native glibc NSS lookup, PAM authentication/account
 checks, SSH key lookup, an encrypted offline cache and a separate privileged home
 preparation service. Debian, Ubuntu 24.04, Fedora 44 and AlmaLinux 10 have container
-acceptance coverage. Non-Linux adapters remain pending.
+acceptance coverage. The separate :doc:`freebsd` guide covers the native
+FreeBSD nsswitch/OpenPAM adapter and its container-hosted VM acceptance.
 
 Prepare directory identities
 ----------------------------

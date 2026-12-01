@@ -1,0 +1,19 @@
+uri = "https://identity.example.com"
+ca_path = "/usr/local/etc/dgp/ca.pem"
+socket_path = "/var/run/dgp/unixd.sock"
+tasks_socket_path = "/var/run/dgp/unixd-tasks.sock"
+cache_path = "/var/db/dgp-unixd"
+tasks_state_path = "/var/db/dgp-unixd-tasks"
+# Native FreeBSD acceptance uses the encrypted software backend.
+hsm_type = "soft"
+cache_timeout = 300
+offline_timeout = 86400
+home_prefix = "/home"
+home_attr = "uuid"
+home_alias = "name"
+home_strategy = "symlink" # "bind" uses native nullfs
+skel_path = "/usr/share/skel"
+use_etc_skel = true
+default_shell = "/bin/sh"
+[provider]
+pam_allowed_login_groups = ["unix_users"]

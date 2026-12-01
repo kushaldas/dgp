@@ -54,3 +54,4 @@ Decisions
 * :download:`0038: Explicit inbound federation <../adr/0038-inbound-federation.md>`
 
 * :download:`0039: Custom schema and attribute grants <../adr/0039-custom-schema-and-attribute-grants.md>`
+* :download:`0040: Native FreeBSD host adapter <../adr/0040-native-freebsd-host-adapter.md>`

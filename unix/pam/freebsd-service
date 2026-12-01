@@ -1,0 +1,9 @@
+# OpenPAM service example. Keep native local password and account expiry policy.
+auth sufficient /usr/local/lib/pam_dgp.so
+auth required pam_unix.so try_first_pass
+# A directory denial must remain a failure even if pam_unix accepts the record.
+account required /usr/local/lib/pam_dgp.so local_fallback
+account required pam_unix.so
+session required /usr/local/lib/pam_dgp.so
+session required pam_permit.so
+password required pam_unix.so

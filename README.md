@@ -3,14 +3,18 @@
 DGP is an identity directory built on the sibling `../tunnelbana` application
 runtime, SeaORM 2.0.4, and PostgreSQL 18.
 
-Implemented slices include the person directory, nested groups and delegated
-management, inherited policies, staged passkey and password/TOTP enrollment,
-read-only sessions with reauthentication for writes, PII projections, owned service
-accounts and API tokens, a simple white account portal, a Python CLI, and OpenAPI
-with self-hosted Swagger UI, domain branding and name policy, database maintenance,
-[POSIX/SSH host integration](docs/unix.md), and queued email with opt-in recovery
-and verified public signup. Protocol integrations and the other remaining work
-are tracked explicitly below.
+Implemented areas include people and service accounts, nested groups and delegated
+management, inherited policies, staged passkeys and password/TOTP credentials,
+read-only sessions with reauthentication for writes, PII projections and revocable
+API tokens. The account portal uses simple white pages; advanced administration
+is available through the Python CLI and documented HTTP API.
+
+Integrations include OAuth/OIDC code, device and service grants, explicit inbound
+OIDC federation, a standalone HTTPS registration tester, TLS LDAP, RADIUS, source
+synchronization and POSIX/SSH host access. Typed custom schema and field access
+profiles, declarative metadata, maintenance commands, monitoring, branding and
+queued email with opt-in recovery/signup are also implemented. The status manual
+records each area's supported behavior and limits.
 
 The files in [features/](features/README.md) describe the target platform. They
 are specifications, **not claims of implemented functionality**. See the
@@ -105,6 +109,17 @@ database outages and recovery.
 Its exit trap removes test containers and
 test data/secrets, retaining compilation caches. Do not run two copies at once.
 Override `DGP_TEST_PORT` if needed. No test disables HTTPS verification.
+
+Native FreeBSD NSS/OpenPAM and rc.d acceptance runs in a QEMU/KVM guest inside
+a separate Docker runner:
+
+```sh
+sh scripts/test-freebsd.sh
+```
+
+This requires amd64 `/dev/kvm`. Each run uses a fresh guest overlay and retains
+only the downloaded image/build environment in `dgp-freebsd-cache`. See
+[the FreeBSD guide](docs/integrations/freebsd.rst) for setup and coverage.
 
 For individual checks, use the same tooling service:
 

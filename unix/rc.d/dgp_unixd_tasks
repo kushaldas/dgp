@@ -1,0 +1,23 @@
+#!/bin/sh
+# PROVIDE: dgp_unixd_tasks
+# REQUIRE: FILESYSTEMS
+# BEFORE: dgp_unixd
+# KEYWORD: shutdown
+# Tasks retains the host mount namespace for nullfs home aliases.
+. /etc/rc.subr
+name=dgp_unixd_tasks
+rcvar=dgp_unixd_tasks_enable
+load_rc_config "$name"
+: "${dgp_unixd_tasks_enable:=NO}"
+: "${dgp_unixd_tasks_config:=/usr/local/etc/dgp/unixd.toml}"
+: "${dgp_unixd_tasks_executable:=/usr/local/libexec/dgp/bin/dgp-unixd-tasks}"
+pidfile=/var/run/dgp_unixd_tasks.pid
+command=/usr/sbin/daemon
+command_args="-f -r -R 2 -P $pidfile -o /var/log/dgp_unixd_tasks.log $dgp_unixd_tasks_executable --config $dgp_unixd_tasks_config"
+required_files="$dgp_unixd_tasks_config"
+start_precmd=dgp_unixd_tasks_prestart
+dgp_unixd_tasks_prestart() {
+    umask 077
+    install -d -o root -g wheel -m 0755 /var/run/dgp
+}
+run_rc_command "$1"

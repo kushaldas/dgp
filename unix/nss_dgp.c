@@ -36,6 +36,18 @@ static const char *field(json_object *value, const char *key) {
 
 static enum nss_status passwd_result(json_object *value, struct passwd *result, char *buffer, size_t length, int *error) {
     if (!value) { *error = ENOENT; return NSS_STATUS_NOTFOUND; }
+#ifdef __FreeBSD__
+    /* Local files lack login-class/expiry fields. Let native files/compat read
+     * the complete passwd database rather than synthesize an unexpired user. */
+    if (json_object_get_boolean(json_object_object_get(value, "local"))) {
+        json_object_put(value); *error = 0; return NSS_STATUS_NOTFOUND;
+    }
+    result->pw_class = copy_string(&buffer, &length, "");
+    result->pw_change = result->pw_expire = 0;
+    result->pw_fields = _PWF_NAME | _PWF_PASSWD | _PWF_UID | _PWF_GID |
+        _PWF_CHANGE | _PWF_CLASS | _PWF_GECOS | _PWF_DIR | _PWF_SHELL | _PWF_EXPIRE;
+    if (!result->pw_class) { json_object_put(value); *error = ERANGE; return NSS_STATUS_TRYAGAIN; }
+#endif
     result->pw_name = copy_string(&buffer, &length, field(value, "name"));
     result->pw_passwd = copy_string(&buffer, &length, "x");
     result->pw_gecos = copy_string(&buffer, &length, field(value, "display_name"));
@@ -131,7 +143,15 @@ static json_object *enumerate(const char *kind, size_t index) {
 enum nss_status _nss_dgp_setpwent(int stayopen) { (void)stayopen; passwd_index = 0; return NSS_STATUS_SUCCESS; }
 enum nss_status _nss_dgp_endpwent(void) { passwd_index = 0; return NSS_STATUS_SUCCESS; }
 enum nss_status _nss_dgp_getpwent_r(struct passwd *result, char *buffer, size_t length, int *error) {
-    enum nss_status status = passwd_result(enumerate("accounts", passwd_index), result, buffer, length, error);
+    json_object *value = enumerate("accounts", passwd_index);
+#ifdef __FreeBSD__
+    /* Skip cached locals, which will be enumerated with native expiry metadata. */
+    while (value && json_object_get_boolean(json_object_object_get(value, "local"))) {
+        json_object_put(value);
+        value = enumerate("accounts", ++passwd_index);
+    }
+#endif
+    enum nss_status status = passwd_result(value, result, buffer, length, error);
     if (status == NSS_STATUS_SUCCESS) ++passwd_index;
     return status;
 }

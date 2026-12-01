@@ -101,3 +101,13 @@ Custom directory acceptance
 transactional revisions, live field projections, separated schema/profile/data
 authority, protected groups, source-owned fields, service-token ceilings,
 recycled-record validation and structured CLI operations against PostgreSQL.
+
+Native FreeBSD
+--------------
+
+``sh scripts/test-freebsd.sh`` runs a separate Compose project and a FreeBSD
+15.1 QEMU/KVM guest inside its Docker runner. It requires ``/dev/kvm`` on amd64;
+all native builds and tests remain inside the container/guest. The first run
+prepares stable Python 3.15.2 and native dependencies. Later runs retain the
+provisioning cache but create a fresh test overlay. See :doc:`../integrations/freebsd`
+for coverage, cache handling and the Linux/native split.

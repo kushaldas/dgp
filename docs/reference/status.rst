@@ -17,7 +17,7 @@ Implemented feature areas
      - Remaining / boundary
    * - 00 Platform
      - Tunnelbana runtime, HTTPS, PostgreSQL 18, Compose and container verification.
-     - Complete platform depends on unfinished integrations below.
+     - The deferred chapters below remain outside the active scope.
    * - 01 Accounts
      - People/service CRUD, UUIDs, revisions, name history, PII projections, validity, anonymous reads and protected emergency administrators.
      - Recycle expansion is deferred.
@@ -49,8 +49,8 @@ Implemented feature areas
      - TLS-only read/search/compare/bind, application passwords and reduced live views.
      - No writes, StartTLS, SASL or paged-search control.
    * - 11 Unix/Linux
-     - POSIX identity, NSS/PAM, offline cache, local group maps, TPM keys and privileged homes; multiple Linux distribution containers.
-     - Non-Linux adapters, booted systemd and enforcing-SELinux validation pending.
+     - POSIX identity, NSS/PAM, offline cache, local group maps, TPM keys and privileged homes; Linux distribution containers and native FreeBSD 15.1 acceptance.
+     - Other Unix ABIs, booted Linux systemd, enforcing SELinux and native FreeBSD TPM hardware are outside current acceptance coverage.
    * - 12 SSH
      - Validated keys, direct/cached host helpers and protocol publication.
      - Disconnected hosts honor configured offline deadlines.
@@ -96,3 +96,13 @@ slice's evidence. Container tests cover protocol behavior and specific supported
 OS clients. They do not prove unrelated production deployment properties or
 hardware arrangements. Review current source and the running OpenAPI contract
 when evaluating a newly added slice before its acceptance run has completed.
+
+Completed active acceptance
+---------------------------
+
+The active feature areas have completed their implementation slices. Final
+container verification passed 364 API/browser cases, six Rust tests, Linux bind
+mounts, native Ubuntu/Fedora/AlmaLinux clients, and restart/outage checks. A separate
+container-hosted FreeBSD 15.1 guest passed 11 native scenarios under stable
+Python 3.15.2. The uv/Sphinx manual builds 35 HTML pages with warnings treated as
+errors and checks internal links, downloads and theme/search assets.

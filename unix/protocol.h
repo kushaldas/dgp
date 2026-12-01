@@ -21,6 +21,9 @@ static json_object *dgp_call(json_object *request) {
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &deadline, sizeof deadline);
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &deadline, sizeof deadline);
     struct sockaddr_un address = { .sun_family = AF_UNIX };
+#ifdef __FreeBSD__
+    address.sun_len = sizeof address;
+#endif
     if (strlen(DGP_SOCKET) >= sizeof address.sun_path) { close(fd); return NULL; }
     strcpy(address.sun_path, DGP_SOCKET);
     if (connect(fd, (struct sockaddr *)&address, sizeof address) != 0) { close(fd); return NULL; }

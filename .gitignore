@@ -12,3 +12,4 @@ test-results/
 /unix/*.so.2
 
 /unix/dgp-tpm
+/unix/*.so.1

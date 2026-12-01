@@ -48,6 +48,7 @@ using the complete :doc:`reference/http-api`.
    integrations/oidc
    integrations/ldap
    integrations/unix
+   integrations/freebsd
    integrations/unix-reference
    integrations/ssh
    integrations/radius

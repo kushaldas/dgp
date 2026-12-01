@@ -14,6 +14,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import threading
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
@@ -167,6 +168,14 @@ def give_ownership(directory, number):
 
 def publish_home(parent, staging, name):
     """Publish without replacing an entry created concurrently by another process."""
+    if sys.platform.startswith('freebsd'):
+        # FreeBSD has no renameat2(RENAME_NOREPLACE). Reserve the final name
+        # atomically before renaming onto our own empty directory. Both names
+        # have a root-controlled parent: users cannot exchange the reservation.
+        # A failed rename leaves a root-owned reservation and fails closed.
+        os.mkdir(name, 0o700, dir_fd=parent)
+        os.rename(staging, name, src_dir_fd=parent, dst_dir_fd=parent)
+        return
     library = ctypes.CDLL(None, use_errno=True)
     library.renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     library.renameat2.restype = ctypes.c_int
@@ -174,14 +183,47 @@ def publish_home(parent, staging, name):
         raise ApiError('Cannot publish the home without replacing an existing entry: ' + os.strerror(ctypes.get_errno()))
 
 
-def bind_home(source, target):
-    """Bind opened directory descriptors; never ask mount to follow a user path."""
+def bind_home(source, target, source_path=None, target_path=None):
+    """Mount only opened entries below root-controlled parent directories."""
     if (os.fstat(source).st_dev, os.fstat(source).st_ino) == (os.fstat(target).st_dev, os.fstat(target).st_ino):
         return
+    freebsd = sys.platform.startswith('freebsd')
+    if freebsd:
+        # nullfs takes paths. Check the final entries as well as the trusted
+        # ancestors established by prepare(). Users cannot exchange these names.
+        for descriptor, path in ((source, source_path), (target, target_path)):
+            opened = os.fstat(descriptor)
+            actual = os.stat(path, follow_symlinks=False)
+            if not stat.S_ISDIR(actual.st_mode) or (opened.st_dev, opened.st_ino) != (actual.st_dev, actual.st_ino):
+                raise ApiError('Home mount path changed while opening it.')
+        # nullfs can report a different st_dev. Consult the kernel mount table
+        # before treating a previously mounted, user-owned home as a conflict.
+        try:
+            mounts = subprocess.run(['/sbin/mount', '-p'], check=True, capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.SubprocessError) as error:
+            raise ApiError('Cannot inspect home mounts.') from error
+        for line in mounts.splitlines():
+            fields = line.split()
+            if len(fields) >= 3:
+                origin, destination = [re.sub(r'\\([0-7]{3})', lambda match: chr(int(match[1], 8)), field) for field in fields[:2]]
+                if (origin, destination, fields[2]) == (source_path, target_path, 'nullfs'):
+                    # nullfs changes the filesystem ID but preserves file IDs.
+                    # Refuse a stale mount after an administrator replaced its
+                    # backing directory with a different inode at the same path.
+                    if os.fstat(source).st_ino != os.fstat(target).st_ino:
+                        raise ApiError('Existing home mount refers to a different directory.')
+                    return
     if os.fstat(target).st_uid != 0:
         raise ApiError('An unmounted home target must be owned by root.')
     if os.listdir(target):
         raise ApiError('Home mount target is not empty.')
+    if freebsd:
+        try:
+            subprocess.run(['/sbin/mount_nullfs', source_path, target_path], check=True,
+                           capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise ApiError('Cannot mount the home directory with nullfs.') from error
+        return
     library = ctypes.CDLL(None, use_errno=True)
     library.mount.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_ulong, ctypes.c_void_p]
     library.mount.restype = ctypes.c_int
@@ -250,7 +292,7 @@ class Homes:
                         source = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
                         target = os.open(alias, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=visible)
                         try:
-                            bind_home(source, target)
+                            bind_home(source, target, paths['physical'], paths['home'])
                         finally:
                             os.close(source); os.close(target)
                 self.record_alias(account, paths)

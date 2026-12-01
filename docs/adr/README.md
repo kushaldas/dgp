@@ -42,3 +42,4 @@
 - [0038: Explicit inbound federation](0038-inbound-federation.md) - accepted.
 
 - [0039: Custom schema and attribute grants](0039-custom-schema-and-attribute-grants.md) - accepted.
+- [0040: Native FreeBSD host adapter](0040-native-freebsd-host-adapter.md) - accepted.

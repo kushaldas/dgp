@@ -1,0 +1,22 @@
+#!/bin/sh
+# PROVIDE: dgp_unixd
+# REQUIRE: NETWORKING dgp_unixd_tasks
+# KEYWORD: shutdown
+# daemon supervises the Python child; rc owns the supervisor's PID.
+. /etc/rc.subr
+name=dgp_unixd
+rcvar=dgp_unixd_enable
+load_rc_config "$name"
+: "${dgp_unixd_enable:=NO}"
+: "${dgp_unixd_config:=/usr/local/etc/dgp/unixd.toml}"
+: "${dgp_unixd_executable:=/usr/local/libexec/dgp/bin/dgp-unixd}"
+pidfile=/var/run/dgp_unixd.pid
+command=/usr/sbin/daemon
+command_args="-f -r -R 2 -P $pidfile -o /var/log/dgp_unixd.log $dgp_unixd_executable --config $dgp_unixd_config serve"
+required_files="$dgp_unixd_config"
+start_precmd=dgp_unixd_prestart
+dgp_unixd_prestart() {
+    umask 077
+    install -d -o root -g wheel -m 0755 /var/run/dgp
+}
+run_rc_command "$1"

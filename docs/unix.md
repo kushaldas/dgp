@@ -1,5 +1,8 @@
 # Unix clients and SSH
 
+This page describes the Linux integration. For native FreeBSD NSS/OpenPAM, rc.d
+services and nullfs homes, use the [FreeBSD manual](integrations/freebsd.rst).
+
 Install `client/` with its `unix` extra into a root-managed Python 3.15 environment. It provides
 `dgp-unixd`, `dgp-unixd-tasks` and `dgp-authorized-keys`. Build `unix/Makefile` with the distribution's
 C compiler, json-c, PAM and TPM2-TSS development packages (`libtss2-dev` and
@@ -72,8 +75,8 @@ expiry and allowed-group rules are still evaluated on every offline login.
 
 The default cache refresh is five minutes and offline ceiling one day (configurable
 up to seven days). Remote revocation cannot reach a disconnected host; use a short
-ceiling or zero when offline login is unsuitable. Non-Linux adapters remain
-follow-up work. Current integration tests use real glibc `getent`, `id` and
+ceiling or zero when offline login is unsuitable. The separate FreeBSD adapter
+uses kernel `getpeereid` credentials. Linux integration tests use real glibc `getent`, `id` and
 PAM on Debian, Ubuntu 24.04, Fedora 44 and AlmaLinux 10. The extra distribution
 containers install the client package in a Python 3.15 virtual environment.
 
