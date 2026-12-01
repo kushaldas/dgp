@@ -257,7 +257,8 @@
                 "properties": {
                   "name": {
                     "type": "string",
-                    "maxLength": 64
+                    "maxLength": 64,
+                    "description": "Reserved names cannot be created. Existing built-in admin/idm_admin identities must retain their names."
                   },
                   "display_name": {
                     "type": "string",
@@ -890,7 +891,8 @@
                 "properties": {
                   "name": {
                     "type": "string",
-                    "maxLength": 64
+                    "maxLength": 64,
+                    "description": "Reserved names cannot be created. Existing built-in admin/idm_admin identities must retain their names."
                   },
                   "display_name": {
                     "type": "string",
@@ -8381,7 +8383,8 @@
         "properties": {
           "name": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 64,
+            "description": "Reserved names cannot be created. Existing built-in admin/idm_admin identities must retain their names."
           },
           "display_name": {
             "type": "string",
@@ -8477,7 +8480,8 @@
         "properties": {
           "name": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 64,
+            "description": "Reserved names cannot be created. Existing built-in admin/idm_admin identities must retain their names."
           },
           "display_name": {
             "type": "string",
@@ -8522,7 +8526,8 @@
         "properties": {
           "name": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 64,
+            "description": "Reserved names cannot be created. Existing built-in admin/idm_admin identities must retain their names."
           },
           "display_name": {
             "type": "string",

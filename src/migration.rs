@@ -27,6 +27,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261201_000016_identify::Migration),
             Box::new(m20261201_000017_attestation::Migration),
             Box::new(m20261201_000018_password_feedback::Migration),
+            Box::new(m20261201_000019_builtin_administrators::Migration),
         ]
     }
 }
@@ -522,6 +523,35 @@ mod m20261201_000018_password_feedback {
         async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
             Err(DbErr::Custom(
                 "password preview migrations are irreversible".into(),
+            ))
+        }
+    }
+}
+
+/// Stable emergency identities with no initial authentication material.
+mod m20261201_000019_builtin_administrators {
+    use super::*;
+    /// Register protected identities and their separate administration roles.
+    pub struct Migration;
+    impl MigrationName for Migration {
+        fn name(&self) -> &str {
+            "m20261201_000019_builtin_administrators"
+        }
+    }
+    #[async_trait::async_trait]
+    impl MigrationTrait for Migration {
+        async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+            manager
+                .get_connection()
+                .execute_unprepared(include_str!(
+                    "../migrations/0019_builtin_administrators.sql"
+                ))
+                .await?;
+            Ok(())
+        }
+        async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+            Err(DbErr::Custom(
+                "built-in identity migrations are irreversible".into(),
             ))
         }
     }

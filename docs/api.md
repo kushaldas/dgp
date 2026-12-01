@@ -1058,3 +1058,24 @@ Setters use the revision they just read, or an explicit `--revision` supplied by
 automation, and never retry conflicts silently. A CLI rename of the currently
 cached person rekeys that local session selector so subsequent reauthentication
 uses the new name. Raw API mode also accepts PATCH.
+
+## Built-in emergency administrators
+
+Person representations include `builtin: true` for the fixed `admin` and
+`idm_admin` identities, and `false` for ordinary people. `admin` belongs to
+`system_admins`; `idm_admin` belongs to `idm_admins`. Neither has a default
+password, credential or login bypass. Discover them with the existing person
+search and enroll using `/persons/{id}/credential-reset` and the normal public
+credential-update ceremony. Protect their enrolled credentials for emergency use.
+
+Metadata PUT/PATCH can preserve the built-in name and edit fields permitted to
+the caller. Changing the name, recycling/deleting the account, or replacing its
+role's member set without its mandatory built-in member returns 403. Replacing
+members while retaining that member is supported. These restrictions also apply
+to declarative entries and are enforced in the database. A source cannot adopt a
+local built-in identity. Validity, credential reset/revocation, account policy and
+session write elevation remain unchanged; built-in status grants no extra access.
+
+`POST /bootstrap/complete` still requires valid enrolled accounts in both admin
+roles. The empty built-in accounts alone cannot retire bootstrap. Enrollment of
+the built-ins can satisfy the gate, as can enrollment of named administrators.

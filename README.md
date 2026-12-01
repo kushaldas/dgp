@@ -56,6 +56,14 @@ invitations so they enroll their own credentials. Named sessions and service tok
 then use the same directory API. `POST /api/v1/bootstrap/complete` persistently
 retires the bootstrap credential once both administrative roles have enrolled.
 
+The schema also creates `admin` (platform) and `idm_admin` (people) as emergency
+accounts with stable UUIDs and **no default passwords or credentials**. Enroll
+these through the same credential-reset ceremonies before retiring bootstrap, or
+later through an authorized people administrator. Keep their credentials offline
+and use named accounts for everyday work. Their names, identities and respective
+role memberships are protected; account validity and authentication policies still
+apply. Merely creating these accounts does not satisfy bootstrap retirement.
+
 `GET /status` returns JSON `true` (200) or `false` (503) after a database query.
 Tunnelbana's inherited `/health` is only process liveness. Use `/status` for
 readiness. Both the API and PostgreSQL client connections verify TLS.

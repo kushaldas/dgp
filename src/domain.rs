@@ -25,8 +25,18 @@ pub struct PersonInput {
 
 impl PersonInput {
     /// Normalize names and reject malformed, excessive, or reserved input.
-    pub fn validate(mut self) -> Result<Self, ApiError> {
+    pub fn validate(self) -> Result<Self, ApiError> {
+        self.validate_for(None)
+    }
+
+    /// Permit a reserved built-in name only for an existing, matching stable UUID.
+    /// Creating people, groups and services must continue to call `validate`.
+    pub(crate) fn validate_for(mut self, existing: Option<uuid::Uuid>) -> Result<Self, ApiError> {
         self.name.make_ascii_lowercase();
+        let builtin = existing.and_then(builtin_person_name);
+        if builtin.is_some_and(|name| name != self.name) {
+            return Err(ApiError::Forbidden);
+        }
         if !(1..=64).contains(&self.name.len())
             || !self.name.starts_with(|c: char| c.is_ascii_lowercase())
             || !self
@@ -38,8 +48,9 @@ impl PersonInput {
                 "name must start with a letter and contain 1-64 ASCII letters, digits, dots, underscores or hyphens",
             ));
         }
-        if ["admin", "idm_admin", "anonymous", "root", "token"].contains(&self.name.as_str())
-            || self.name.starts_with("idm_")
+        if builtin.is_none()
+            && (["admin", "idm_admin", "anonymous", "root", "token"].contains(&self.name.as_str())
+                || self.name.starts_with("idm_"))
         {
             return Err(ApiError::Invalid("name is reserved"));
         }
@@ -87,6 +98,15 @@ impl PersonInput {
             }
         }
         Ok(self)
+    }
+}
+
+/// Resolve an emergency account from its fixed identity, never from a caller's name.
+pub fn builtin_person_name(id: uuid::Uuid) -> Option<&'static str> {
+    match id.as_u128() {
+        0x42e2a4e5bff77c3ccf31a7020c481105 => Some("admin"),
+        0x417eba521fbc823c81ca4d90980afd54 => Some("idm_admin"),
+        _ => None,
     }
 }
 

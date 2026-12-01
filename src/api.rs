@@ -39,6 +39,8 @@ pub struct AppState {
 struct Person {
     /// Stable external identity.
     uuid: Uuid,
+    /// Protected emergency identity; this does not bypass authentication or policy.
+    builtin: bool,
     /// Canonical login name.
     name: String,
     /// Human-readable name.
@@ -75,6 +77,7 @@ impl From<person::Model> for Person {
                 Utc::now(),
             ),
             uuid: model.id,
+            builtin: crate::domain::builtin_person_name(model.id).is_some(),
             name: model.name,
             display_name: model.display_name,
             legal_name: model.legal_name,

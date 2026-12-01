@@ -103,7 +103,7 @@ pub async fn update(
     revision: i64,
     input: PersonInput,
 ) -> Result<person::Model, ApiError> {
-    let input = input.validate()?;
+    let input = input.validate_for(Some(id))?;
     let tx = db.begin().await?;
     crate::groups::lock_graph(&tx).await?;
     let current = locked(&tx, id, revision, false).await?;

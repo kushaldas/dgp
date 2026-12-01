@@ -30,3 +30,4 @@
 | [0026](0026-privileged-home-tasks.md) | Authorized host home preparation through a separate root service | Accepted |
 | [0027](0027-breach-list-tooling.md) | Private local preparation and bounded append-only breach imports | Accepted |
 | [0028](0028-partial-entry-metadata.md) | Partial metadata preserving hidden fields and existing mutation authority | Accepted |
+| [0029](0029-builtin-administrators.md) | Protected emergency identities with ordinary authentication | Accepted |

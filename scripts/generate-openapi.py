@@ -13,6 +13,7 @@ schemas['ServiceInput'] = obj({**{k:v for k,v in schemas['PersonInput']['propert
 schemas['ServiceDetails'] = obj({k:v for k,v in schemas['ServiceInput']['properties'].items() if k!='entry_managed_by'},['name','display_name'])
 schemas['Policy'] = obj({'auth_expiry':{'type':'integer','minimum':1,'maximum':31536000},'privilege_expiry':{'type':'integer','minimum':1,'maximum':3600},'password_minimum_length':{'type':'integer','minimum':1,'maximum':128},'credential_type_minimum':{'type':'string','enum':['any','mfa','passkey','attested_passkey']},'webauthn_attestation_ca_list':{'type':'array','items':text,'uniqueItems':True},'limit_search_max_results':{'type':'integer','minimum':1,'maximum':100000},'limit_search_max_filter_test':{'type':'integer','minimum':1,'maximum':1000000},'allow_primary_cred_fallback':{'type':'boolean'}})
 schemas['Error'] = obj({'error':text},['error'])
+schemas['PersonInput']['properties']['name']['description'] = 'Reserved names cannot be created. Existing built-in admin/idm_admin identities must retain their names.'
 paths={}
 def route(path, method, summary, body=None, public=False, edit=False, revision=False, page=False, status='200'):
  path='/api/v1'+path

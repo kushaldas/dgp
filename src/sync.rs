@@ -791,7 +791,7 @@ pub(crate) async fn apply_entry(
         expires_at: serde_json::from_value(current["expires_at"].clone())
             .map_err(|_| ApiError::Invalid("invalid expires_at"))?,
     }
-    .validate()?;
+    .validate_for((!new && kind == "person").then_some(id))?;
     crate::system::reserve(tx, &state.secrets, id, &input.name).await?;
     if kind == "person" {
         sql::exec(tx,if new {"INSERT INTO person(id,name,display_name,legal_name,mail,valid_from,expires_at,revision,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,1,now(),now())"} else {"UPDATE person SET name=$2,display_name=$3,legal_name=$4,mail=$5,valid_from=$6,expires_at=$7,name_history=CASE WHEN name<>$2 THEN name_history || to_jsonb(name) ELSE name_history END,revision=revision+1,updated_at=now() WHERE id=$1"},vec![id.into(),input.name.into(),input.display_name.into(),input.legal_name.into(),json!(input.mail).into(),input.valid_from.into(),input.expires_at.into()]).await?;
