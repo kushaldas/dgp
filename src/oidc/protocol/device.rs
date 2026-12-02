@@ -311,7 +311,7 @@ pub(super) async fn poll(
     )
     .await?;
     let grant = Uuid::new_v4();
-    sql::exec(tx,"INSERT INTO oauth_grant(id,client_id,principal_kind,principal_hash,requested_scopes,issued_scopes,expires_at) VALUES($1,$2,'session',$3,$4,$5,$6)",vec![grant.into(),app.id.into(),session.into(),json!(requested).into(),json!(issued).into(),expiry.into()]).await?;
+    sql::exec(tx,"INSERT INTO oauth_grant(id,client_id,rp_client_id,subject,principal_kind,principal_hash,requested_scopes,issued_scopes,expires_at) VALUES($1,$2,$3,$4,'session',$5,$6,$7,$8)",vec![grant.into(),app.id.into(),app.name.clone().into(),access.person.ok_or(ApiError::Forbidden)?.to_string().into(),session.into(),json!(requested).into(),json!(issued).into(),expiry.into()]).await?;
     let access_expiry = provider
         .codec
         .open_access_token(&result.access_token)

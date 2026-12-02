@@ -15,7 +15,7 @@ cleanup() {
     trap - EXIT INT TERM
     if [ "$result" -ne 0 ]; then docker compose logs --tail=80 app migrate db; fi
     docker compose --profile test down --remove-orphans
-    docker volume rm dgp-client-test_postgres dgp-client-test_secrets >/dev/null 2>&1 || true
+    docker volume rm dgp-client-test_postgres dgp-client-test_secrets dgp-client-test_valkey >/dev/null 2>&1 || true
     rm -rf "$DGP_ENTRY_MIGRATIONS"
     exit "$result"
 }

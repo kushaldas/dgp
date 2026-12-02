@@ -16,7 +16,7 @@ Implemented areas
      - Implemented
      - Remaining / boundary
    * - Platform
-     - Tunnelbana runtime, HTTPS, PostgreSQL 18, Compose and container verification.
+     - Tunnelbana runtime, HTTPS, PostgreSQL 18, shared Valkey replay storage, Compose and container verification.
      - The deferred work below remains outside the active scope.
    * - Accounts
      - People/service CRUD, UUIDs, revisions, name history, PII projections, validity, anonymous reads and protected emergency administrators.
@@ -44,7 +44,7 @@ Implemented areas
      - Advanced operations remain CLI/API.
    * - OAuth/OIDC
      - Per-client issuers, code/PKCE, consent, refresh/revocation, claims, keys, service grants and session-bound device authorization.
-     - Explicit inbound trust and HTTPS OAuth tester available; external logout does not end local sessions.
+     - OpenID Federation OP entity statements and explicit RP registration are available; administrator-gated automatic registration resolves pinned trust chains. Explicit inbound trust and the HTTPS OAuth tester are also available; external logout does not end local sessions.
    * - LDAP
      - TLS-only read/search/compare/bind, application passwords and reduced live views.
      - No writes, StartTLS, SASL or paged-search control.

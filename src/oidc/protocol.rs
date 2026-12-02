@@ -41,6 +41,11 @@ pub fn configure(routes: &mut web::ServiceConfig) {
             )
             .route("/token/introspect", web::post().to(introspect))
             .route("/token/revoke", web::post().to(revoke))
+            .route("/openid/{name}/token", web::post().to(federation_token))
+            .route(
+                "/openid/{name}/.well-known/openid-federation",
+                web::get().to(federation_entity_configuration),
+            )
             .route(
                 "/openid/{name}/.well-known/openid-configuration",
                 web::get().to(discovery),
@@ -202,10 +207,45 @@ async fn discovery(
     name: web::Path<String>,
 ) -> Result<HttpResponse, Error> {
     let app = application(&state.db, &state, &name).await?;
-    let (provider, _) = provider(&state.db, &state, &app).await?;
+    let (mut provider, _) = provider(&state.db, &state, &app).await?;
+    if let Some(federation) = &app.config.federation {
+        provider.metadata.authorization_endpoint =
+            format!("{}/ui/oauth2?op={}", state.origin, app.name);
+        provider.metadata.token_endpoint = format!("{}/token", app.issuer(&state));
+        provider.metadata.token_endpoint_auth_methods_supported =
+            if federation.automatic_registration {
+                vec![
+                    "client_secret_basic".into(),
+                    grindvakt::client::AUTH_PRIVATE_KEY_JWT.into(),
+                ]
+            } else {
+                vec!["client_secret_basic".into()]
+            };
+        provider.metadata.extra.insert(
+            "client_registration_types_supported".into(),
+            if federation.automatic_registration {
+                json!(["explicit", "automatic"])
+            } else {
+                json!(["explicit"])
+            },
+        );
+        provider.metadata.request_parameter_supported = federation.automatic_registration;
+    }
     Ok(HttpResponse::Ok()
         .insert_header(("Access-Control-Allow-Origin", "*"))
         .json(provider.discovery_document()))
+}
+
+/// Serve the signed self-issued OP entity configuration for an enabled federation issuer.
+async fn federation_entity_configuration(
+    state: web::Data<AppState>,
+    name: web::Path<String>,
+) -> Result<HttpResponse, Error> {
+    let app = application(&state.db, &state, &name).await?;
+    let statement = entity_configuration(&state.db, &state, &app).await?;
+    Ok(HttpResponse::Ok()
+        .insert_header(("Content-Type", "application/entity-statement+jwt"))
+        .body(statement))
 }
 async fn webfinger(
     state: web::Data<AppState>,
@@ -359,6 +399,23 @@ async fn check_request(
     }
     Ok(())
 }
+
+/// Reconstruct the client snapshot selected by the protected authorization flow.
+async fn flow_provider<C: ConnectionTrait>(
+    db: &C,
+    state: &AppState,
+    app: &Application,
+    request: &AuthorizationRequest,
+) -> Result<(Provider, Uuid), ApiError> {
+    if request.client_id == app.name {
+        provider(db, state, app).await
+    } else if app.is_federation_op() {
+        let client = cached_federation_client(db, app, &request.client_id).await?;
+        federation_provider(db, state, app, client).await
+    } else {
+        Err(ApiError::Unauthorized)
+    }
+}
 async fn auth_time<C: ConnectionTrait>(db: &C, access: &Access) -> Result<DateTime<Utc>, ApiError> {
     let row = sql::one(
         db,
@@ -383,17 +440,151 @@ async fn session_deadline<C: ConnectionTrait>(
     }
     Ok(end)
 }
+
+/// Verify an RFC 9101 request object against the resolved RP registration.
+///
+/// Signed values may repeat agreeing outer values, but can never overwrite a
+/// conflicting routing or redirect value. The signed identifier is consumed in
+/// Valkey so replay protection is shared by every application container.
+async fn unpack_request_object(
+    replay: &dyn TokenUseStore,
+    parameters: &mut Vec<(String, String)>,
+    client: &Client,
+    issuer: &str,
+    max_age: u64,
+) -> Result<(), Error> {
+    let Some(index) = parameters.iter().position(|(name, _)| name == "request") else {
+        return Ok(());
+    };
+    let (_, request) = parameters.remove(index);
+    let keys = client
+        .jwks
+        .as_ref()
+        .ok_or_else(|| OAuthError::invalid_request("registered client has no request keys"))?;
+    let validation = grindvakt::jose_rs::jwt::Validation::new()
+        .with_issuer(&client.client_id)
+        .with_audience(issuer)
+        .with_max_age(max_age)
+        .require_exp();
+    let claims = grindvakt::jwt::verify_with_jwks(keys, &request, &validation)
+        .map_err(|_| OAuthError::invalid_request("invalid request object"))?;
+    if claims.extra.get("client_id").and_then(Value::as_str) != Some(client.client_id.as_str()) {
+        return Err(OAuthError::invalid_request("request object client mismatch").into());
+    }
+    for (name, outer) in parameters.iter() {
+        let Some(signed) = claims.extra.get(name) else {
+            continue;
+        };
+        if signed.as_str() != Some(outer)
+            && serde_json::from_str::<Value>(outer).ok().as_ref() != Some(signed)
+        {
+            return Err(OAuthError::invalid_request("conflicting request object value").into());
+        }
+    }
+    for (name, value) in &claims.extra {
+        if name == "request" || parameters.iter().any(|(outer, _)| outer == name) {
+            continue;
+        }
+        let value = match value {
+            Value::String(value) => value.clone(),
+            Value::Number(_) if name == "max_age" => value.to_string(),
+            _ => continue,
+        };
+        parameters.push((name.clone(), value));
+    }
+    let request_id = claims
+        .jti
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .map(|value| format!("jti:{value}"))
+        .or_else(|| {
+            claims
+                .extra
+                .get("nonce")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(|value| format!("nonce:{value}"))
+        })
+        .ok_or_else(|| OAuthError::invalid_request("request object has no replay identifier"))?;
+    let expiry = claims
+        .exp
+        .map(|value| value.as_secs())
+        .ok_or_else(|| OAuthError::invalid_request("request object has no expiry"))?;
+    let hash = security::token_hash(&format!("{}:{request_id}", client.client_id));
+    let now = Utc::now().timestamp().max(0) as u64;
+    let consumed = replay
+        .consume(
+            &format!("request:{hash}"),
+            expiry.saturating_sub(now).max(1),
+        )
+        .await
+        .map_err(|_| ApiError::Unavailable)?;
+    if !consumed {
+        return Err(OAuthError::invalid_request("request object was already used").into());
+    }
+    Ok(())
+}
+
 /// Initial protocol validation happens before requesting login or user consent.
 async fn authorize(
     actor: Option<Operator>,
     state: web::Data<AppState>,
     http: HttpRequest,
 ) -> Result<HttpResponse, Error> {
-    let req = AuthorizationRequest::from_pairs(&pairs(http.query_string())?)?;
+    let mut parameters = pairs(http.query_string())?;
+    let op = parameters
+        .iter()
+        .position(|(name, _)| name == "op")
+        .map(|index| parameters.remove(index).1);
+    let client_id = param(&parameters, "client_id")
+        .ok_or_else(|| OAuthError::invalid_request("missing client_id"))?
+        .to_owned();
+    // Federation resolution may perform HTTPS requests. Complete it before the
+    // directory graph lock, then re-read the exact cached result under the lock.
+    let staged = if let Some(name) = &op {
+        let app = application(&state.db, &state, name).await?;
+        if !app.is_federation_op() {
+            return Err(OAuthError::invalid_request("unknown federation OP").into());
+        }
+        if client_id == app.name {
+            None
+        } else {
+            Some(resolve_federation_client(&state, &app, &client_id).await?)
+        }
+    } else {
+        None
+    };
     let tx = state.db.begin().await?;
     groups::lock_graph(&tx).await?;
-    let app = application(&tx, &state, &req.client_id).await?;
-    let (provider, key) = provider(&tx, &state, &app).await?;
+    let app = application(&tx, &state, op.as_deref().unwrap_or(&client_id)).await?;
+    let (provider, key) = if staged.is_some() {
+        let client = cached_federation_client(&tx, &app, &client_id).await?;
+        federation_provider(&tx, &state, &app, client).await?
+    } else if op.is_some() {
+        federation_provider(&tx, &state, &app, registered_client(&app)).await?
+    } else {
+        provider(&tx, &state, &app).await?
+    };
+    if staged.is_some() {
+        let client = provider
+            .clients
+            .get(&client_id)
+            .await
+            .ok_or(ApiError::Unavailable)?;
+        unpack_request_object(
+            state.replay.as_ref(),
+            &mut parameters,
+            &client,
+            &provider.metadata.issuer,
+            app.config
+                .federation
+                .as_ref()
+                .ok_or(ApiError::Unavailable)?
+                .request_object_max_age,
+        )
+        .await?;
+    }
+    let req = AuthorizationRequest::from_pairs(&parameters)?;
     check_request(&provider, &app, &req).await?;
     let mut needs_login = true;
     if let Some(actor @ Operator::Session(_)) = &actor {
@@ -499,8 +690,8 @@ async fn resume(
             .collect::<Vec<_>>()
             .join(" ")
     });
-    let app = application(&tx, &state, &req.client_id).await?;
-    let (provider, key) = provider(&tx, &state, &app).await?;
+    let app = application_id(&tx, &state, row.try_get("", "client_id")?).await?;
+    let (provider, key) = flow_provider(&tx, &state, &app, &req).await?;
     check_request(&provider, &app, &req).await?;
     sql::exec(
         &tx,
@@ -554,7 +745,7 @@ async fn continue_authorization(
         let flow = security::token()?;
         let hash = security::token_hash(&flow);
         sql::exec(tx,"INSERT INTO oauth_pending(token_hash,client_id,session_hash,request,expires_at) VALUES($1,$2,$3,$4,now()+interval '5 minutes')",vec![hash.clone().into(),app.id.into(),session.clone().into(),state.secrets.seal(&format!("oauth-pending:{hash}"),&req)?.into()]).await?;
-        return Ok(HttpResponse::Ok().json(json!({"consent_required":true,"flow":flow,"application":app.config.display_name,"client_id":app.name,"scopes":scopes})));
+        return Ok(HttpResponse::Ok().json(json!({"consent_required":true,"flow":flow,"application":app.config.display_name,"client_id":req.client_id,"scopes":scopes})));
     }
     issue_code(tx, state, actor, app, provider, key, req).await
 }
@@ -573,13 +764,13 @@ async fn consent(
     groups::lock_graph(&tx).await?;
     let access = actor.access(&tx).await?;
     let hash = security::token_hash(&input.flow);
-    let row=sql::one(&tx,"SELECT request FROM oauth_pending WHERE token_hash=$1 AND session_hash=$2 AND NOT login AND NOT consumed AND expires_at>now()",vec![hash.clone().into(),session.clone().into()]).await?.ok_or_else(invalid)?;
+    let row=sql::one(&tx,"SELECT request,client_id FROM oauth_pending WHERE token_hash=$1 AND session_hash=$2 AND NOT login AND NOT consumed AND expires_at>now()",vec![hash.clone().into(),session.clone().into()]).await?.ok_or_else(invalid)?;
     let req: AuthorizationRequest = state.secrets.open(
         &format!("oauth-pending:{hash}"),
         &row.try_get::<String>("", "request")?,
     )?;
-    let app = application(&tx, &state, &req.client_id).await?;
-    let (provider, key) = provider(&tx, &state, &app).await?;
+    let app = application_id(&tx, &state, row.try_get("", "client_id")?).await?;
+    let (provider, key) = flow_provider(&tx, &state, &app, &req).await?;
     check_request(&provider, &app, &req).await?;
     sql::exec(
         &tx,
@@ -619,11 +810,39 @@ async fn issue_code(
     req.scope = issued.iter().cloned().collect::<Vec<_>>().join(" ");
     let claims = claims(tx, state, app, &access, &memberships, &issued).await?;
     let time = auth_time(tx, &access).await?;
-    let subject = access.person.ok_or(ApiError::Forbidden)?.to_string();
+    let person = access.person.ok_or(ApiError::Forbidden)?.to_string();
+    let client = provider
+        .clients
+        .get(&req.client_id)
+        .await
+        .ok_or(ApiError::Unavailable)?;
+    let subject = if client.subject_type == "pairwise" {
+        // A validated sector_identifier_uri is preferred. Otherwise the RP's
+        // first registered redirect host is the sector for this registration.
+        let sector = client
+            .response_policy
+            .sector_identifier_uri
+            .as_deref()
+            .and_then(|value| url::Url::parse(value).ok())
+            .and_then(|value| value.host_str().map(str::to_owned))
+            .or_else(|| {
+                client
+                    .redirect_uris
+                    .first()
+                    .and_then(|value| url::Url::parse(value).ok())
+                    .and_then(|value| value.host_str().map(str::to_owned))
+            })
+            .ok_or(ApiError::Unavailable)?;
+        state
+            .secrets
+            .pairwise_subject(&provider.metadata.issuer, &sector, &person)
+    } else {
+        person
+    };
     let result = provider
         .authorization_redirect_with_authorized_claims(
             &req,
-            |_| Ok(subject),
+            |_| Ok(subject.clone()),
             AuthorizedClaims {
                 id_token: claims.clone(),
                 userinfo: claims,
@@ -650,7 +869,7 @@ async fn issue_code(
     let grant = Uuid::new_v4();
     let expiry = (Utc::now() + Duration::seconds(app.config.refresh_expiry as i64))
         .min(session_deadline(tx, &access).await?);
-    sql::exec(tx,"INSERT INTO oauth_grant(id,client_id,principal_kind,principal_hash,requested_scopes,issued_scopes,expires_at) VALUES($1,$2,'session',$3,$4,$5,$6)",vec![grant.into(),app.id.into(),hash.clone().into(),json!(original).into(),json!(issued).into(),expiry.into()]).await?;
+    sql::exec(tx,"INSERT INTO oauth_grant(id,client_id,rp_client_id,subject,principal_kind,principal_hash,requested_scopes,issued_scopes,expires_at) VALUES($1,$2,$3,$4,'session',$5,$6,$7,$8)",vec![grant.into(),app.id.into(),req.client_id.clone().into(),subject.into(),hash.clone().into(),json!(original).into(),json!(issued).into(),expiry.into()]).await?;
     artifact(
         tx,
         &code,
@@ -683,17 +902,24 @@ struct Grant {
     memberships: BTreeSet<Uuid>,
     scopes: BTreeSet<String>,
     expiry: DateTime<Utc>,
+    client_id: String,
+    subject: String,
 }
 async fn grant<C: ConnectionTrait>(
     db: &C,
     app: &Application,
     value: &str,
     kind: &str,
+    expected_client: Option<&str>,
 ) -> Result<Grant, Error> {
     if value.len() > 16384 {
         return Err(invalid());
     }
     let row=sql::one(db,"SELECT g.*,a.scopes AS artifact_scopes FROM oauth_artifact a JOIN oauth_grant g ON g.id=a.grant_id JOIN oauth_key k ON k.id=a.key_id WHERE a.token_hash=$1 AND a.kind=$2 AND NOT a.consumed AND a.expires_at>now() AND g.client_id=$3 AND NOT g.revoked AND g.expires_at>now() AND NOT k.signing_revoked AND NOT k.encryption_revoked",vec![security::token_hash(value).into(),kind.into(),app.id.into()]).await?.ok_or_else(invalid)?;
+    let client_id: String = row.try_get("", "rp_client_id")?;
+    if expected_client.is_some_and(|expected| expected != client_id) {
+        return Err(invalid());
+    }
     let hash: String = row.try_get("", "principal_hash")?;
     if row.try_get::<bool>("", "client_credentials")?
         && app.service_hash.as_deref() != Some(hash.as_str())
@@ -734,6 +960,8 @@ async fn grant<C: ConnectionTrait>(
         memberships,
         scopes,
         expiry,
+        client_id,
+        subject: row.try_get("", "subject")?,
     })
 }
 /// CORS is scoped to the registered public application's redirect origins.
@@ -771,30 +999,75 @@ async fn preflight(state: web::Data<AppState>, http: HttpRequest) -> Result<Http
     Err(OAuthError::invalid_request("unregistered browser origin").into())
 }
 
-/// Replay and artifact transitions share one transaction and one pool lease.
-/// This avoids a pool-exhaustion deadlock when many writers wait on the graph lock.
-struct TransactionReplay(Arc<DatabaseTransaction>);
+/// Permit a preliminary client-identity check without consuming replay state.
+///
+/// The normal token handler needs the authenticated client ID before it can
+/// bind a directory grant to that client. Grindvakt authenticates once more as
+/// part of the actual exchange; that second pass uses the application's shared
+/// Valkey store and is therefore the only cross-replica consumption point.
+struct PreliminaryReplay;
 #[async_trait::async_trait]
-impl TokenUseStore for TransactionReplay {
-    async fn consume(&self, hash: &str, ttl: u64) -> Result<bool, String> {
-        sql::exec(self.0.as_ref(),"INSERT INTO oauth_token_use(token_hash,expires_at) VALUES($1,now()+$2*interval '1 second') ON CONFLICT DO NOTHING",vec![hash.into(),(ttl.min(2592000) as i64).into()]).await.map(|r|r.rows_affected()==1).map_err(|_|"replay store unavailable".into())
+impl TokenUseStore for PreliminaryReplay {
+    async fn consume(&self, _: &str, _: u64) -> Result<bool, String> {
+        Ok(true)
     }
 }
+
 async fn token(
     state: web::Data<AppState>,
     http: HttpRequest,
     body: String,
 ) -> Result<HttpResponse, Error> {
+    token_for(state, http, body, None).await
+}
+
+/// Redeem a token at one federation OP's endpoint, preserving its exact audience.
+async fn federation_token(
+    state: web::Data<AppState>,
+    http: HttpRequest,
+    body: String,
+    name: web::Path<String>,
+) -> Result<HttpResponse, Error> {
+    token_for(state, http, body, Some(name.into_inner())).await
+}
+
+async fn token_for(
+    state: web::Data<AppState>,
+    http: HttpRequest,
+    body: String,
+    template: Option<String>,
+) -> Result<HttpResponse, Error> {
     let form = pairs(&body)?;
     let name = client_hint(&http, &form)?;
-    let tx = Arc::new(state.db.begin().await?);
-    groups::lock_graph(tx.as_ref()).await?;
-    let app = application(tx.as_ref(), &state, &name)
+    let staged = if let Some(template) = &template {
+        let app = application(&state.db, &state, template).await?;
+        if !app.is_federation_op() {
+            return Err(OAuthError::invalid_client("unknown federation OP").into());
+        }
+        Some(if name == app.name {
+            registered_client(&app)
+        } else {
+            resolve_federation_client(&state, &app, &name).await?
+        })
+    } else {
+        None
+    };
+    let tx = state.db.begin().await?;
+    groups::lock_graph(&tx).await?;
+    let app = application(&tx, &state, template.as_deref().unwrap_or(&name))
         .await
         .map_err(|_| OAuthError::invalid_client("unknown client"))?;
     let cors = cors_origin(&http, &app)?;
-    let (provider, key) = provider(tx.as_ref(), &state, &app).await?;
-    let mut provider = provider.with_token_use_store(Arc::new(TransactionReplay(tx.clone())));
+    let (provider, key) = if let Some(client) = staged {
+        let client = if client.client_id == app.name {
+            registered_client(&app)
+        } else {
+            cached_federation_client(&tx, &app, &client.client_id).await?
+        };
+        federation_provider(&tx, &state, &app, client).await?
+    } else {
+        provider(&tx, &state, &app).await?
+    };
     if matches!(
         param(&form, "grant_type"),
         Some(
@@ -803,15 +1076,13 @@ async fn token(
                 | device::GRANT
         )
     ) {
+        let provider = provider.with_token_use_store(state.replay.clone());
         let mut result = if param(&form, "grant_type") == Some(device::GRANT) {
-            device::poll(tx.as_ref(), &state, &http, &app, provider, key, &form).await?
+            device::poll(&tx, &state, &http, &app, provider, key, &form).await?
         } else {
-            service_grants::issue(tx.as_ref(), &state, &http, &app, provider, key, &form).await?
+            service_grants::issue(&tx, &state, &http, &app, provider, key, &form).await?
         };
-        Arc::try_unwrap(tx)
-            .map_err(|_| ApiError::Unavailable)?
-            .commit()
-            .await?;
+        tx.commit().await?;
         if cors.is_some() {
             use tunnelbana_runtime::actix_web::http::header;
             if let Some(origin) = http.headers().get(header::ORIGIN) {
@@ -825,13 +1096,19 @@ async fn token(
         }
         return Ok(result);
     }
-    provider
+    let provider = provider.with_token_use_store(Arc::new(PreliminaryReplay));
+    let authenticated = provider
         .authenticate_client(
             &form,
             auth_header(&http)?,
             &provider.metadata.token_endpoint,
         )
         .await?;
+    // Grindvakt authenticates again while performing the exchange. Do this
+    // preliminary identity check with its request-local store, then install the
+    // Valkey-backed store so the minting pass is the sole shared consumption
+    // of a private_key_jwt assertion across workers and application instances.
+    let mut provider = provider.with_token_use_store(state.replay.clone());
     let (kind, field) = match param(&form, "grant_type") {
         Some("authorization_code") => ("code", "code"),
         Some("refresh_token") => ("refresh", "refresh_token"),
@@ -844,9 +1121,9 @@ async fn token(
         }
     };
     let value = param(&form, field).ok_or_else(invalid)?;
-    let grant = grant(tx.as_ref(), &app, value, kind).await?;
+    let grant = grant(&tx, &app, value, kind, Some(&authenticated.client_id)).await?;
     let current_claims = claims(
-        tx.as_ref(),
+        &tx,
         &state,
         &app,
         &grant.access,
@@ -905,7 +1182,7 @@ async fn token(
         )
         .await?;
     sql::exec(
-        tx.as_ref(),
+        &tx,
         "UPDATE oauth_artifact SET consumed=true WHERE token_hash=$1",
         vec![security::token_hash(value).into()],
     )
@@ -915,7 +1192,7 @@ async fn token(
         .open_access_token(&result.access_token)
         .map_err(|_| ApiError::Unavailable)?;
     artifact(
-        tx.as_ref(),
+        &tx,
         &result.access_token,
         grant.id,
         key,
@@ -941,7 +1218,7 @@ async fn token(
             .seal_refresh_token(&payload)
             .map_err(|_| ApiError::Unavailable)?;
         artifact(
-            tx.as_ref(),
+            &tx,
             &refresh,
             grant.id,
             key,
@@ -957,10 +1234,7 @@ async fn token(
         result.refresh_token = Some(refresh);
     }
     drop(provider);
-    Arc::try_unwrap(tx)
-        .map_err(|_| ApiError::Unavailable)?
-        .commit()
-        .await?;
+    tx.commit().await?;
     let mut response = HttpResponse::Ok();
     if let Some(origin) = cors {
         response
@@ -1006,7 +1280,7 @@ async fn userinfo(
     groups::lock_graph(&tx).await?;
     let app = application(&tx, &state, &name).await?;
     let cors = cors_origin(&http, &app)?;
-    let grant = grant(&tx, &app, bearer(&http)?, "access")
+    let grant = grant(&tx, &app, bearer(&http)?, "access", None)
         .await
         .map_err(|e| match e {
             Error::Directory(ApiError::Unavailable) => e,
@@ -1024,10 +1298,7 @@ async fn userinfo(
         &grant.scopes,
     )
     .await?;
-    value.insert(
-        "sub".into(),
-        json!(grant.access.person.ok_or(ApiError::Unauthorized)?),
-    );
+    value.insert("sub".into(), json!(grant.subject));
     tx.commit().await?;
     let mut response = HttpResponse::Ok();
     if let Some(origin) = cors {
@@ -1060,13 +1331,13 @@ async fn introspect(
         .await?;
     let value =
         param(&form, "token").ok_or_else(|| OAuthError::invalid_request("missing token"))?;
-    let response = match grant(&tx, &app, value, "access").await {
+    let response = match grant(&tx, &app, value, "access", Some(&app.name)).await {
         Ok(grant) => {
             let payload = provider
                 .codec
                 .open_access_token(value)
                 .map_err(|_| invalid())?;
-            json!({"active":true,"sub":grant.access.person,"client_id":app.name,"scope":grant.scopes.iter().cloned().collect::<Vec<_>>().join(" "),"exp":payload.exp,"iss":provider.metadata.issuer,"token_type":"Bearer"})
+            json!({"active":true,"sub":grant.subject,"client_id":grant.client_id,"scope":grant.scopes.iter().cloned().collect::<Vec<_>>().join(" "),"exp":payload.exp,"iss":provider.metadata.issuer,"token_type":"Bearer"})
         }
         Err(Error::Directory(ApiError::Unavailable)) => return Err(ApiError::Unavailable.into()),
         Err(_) => json!({"active":false}),

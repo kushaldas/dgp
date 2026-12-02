@@ -3,7 +3,8 @@ Runtime deployment and configuration
 
 The packaged application runs as UID/GID 10001 with a read-only filesystem, a
 writable temporary directory and mounted secrets. PostgreSQL 18 is the durable
-store. Outgoing mail, RADIUS and source synchronization have separate worker
+directory store. Valkey is the shared, expiring OAuth replay store. Outgoing
+mail, RADIUS and source synchronization have separate worker
 images. Replication, production sizing and comprehensive hardening remain deferred;
 review :doc:`../reference/status` when assessing deployment readiness.
 
@@ -21,6 +22,12 @@ The database connection uses user/database ``dgp`` and ``sslmode=verify-full``.
 The configured database hostname must match its certificate. Compose does not
 publish the database port, and PostgreSQL 18 data is mounted at
 ``/var/lib/postgresql``.
+
+The application refuses startup when Valkey is unavailable. Compose keeps
+Valkey private to the application network and enables AOF persistence on its
+dedicated volume so a container restart cannot reopen a live replay window.
+Production deployments may supply a managed Redis-compatible endpoint; preserve
+its expiring keys across ordinary service restarts.
 
 Environment reference
 ---------------------
@@ -45,6 +52,8 @@ Environment reference
      - Mounted PostgreSQL password file.
    * - ``DGP_DB_CA_FILE``
      - PEM trust anchor for PostgreSQL hostname-verified TLS.
+   * - ``DGP_VALKEY_URL``
+     - Redis-compatible replay-store URL; default ``redis://valkey/``. Treat embedded credentials as secrets.
    * - ``DGP_BOOTSTRAP_TOKEN_FILE``
      - File containing the 64-hexadecimal-character bootstrap bearer.
    * - ``DGP_STATE_KEY_FILE``
@@ -116,7 +125,7 @@ release so the migration and running code are reviewable together.
 Health checks
 -------------
 
-Use ``GET /status`` for readiness and verify the HTTPS certificate. It performs a
-database query and returns 200/``true`` or 503/``false``. The inherited ``/health``
+Use ``GET /status`` for readiness and verify the HTTPS certificate. It checks
+PostgreSQL and Valkey and returns 200/``true`` or 503/``false``. The inherited ``/health``
 endpoint only confirms the process is alive. Collector availability is not a
 readiness dependency: trace export failure must not stop directory requests.

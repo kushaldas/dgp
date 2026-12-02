@@ -60,6 +60,74 @@ Configure the application from its exact discovery URL; do not share another
 client's issuer or keys. UserInfo accepts the access bearer. Introspection and
 revocation use the owning confidential client's Basic authentication.
 
+OpenID Federation OP
+---------------------
+
+An application can publish its isolated issuer as an OpenID Federation entity.
+Add a ``federation`` object to its OAuth configuration. Explicit, administrator-
+managed RP registration remains the default; merely enabling federation never
+allows an unknown RP to start a login::
+
+   {
+     "display_name": "Federation OP",
+     "redirect_uris": ["https://registered-rp.example/callback"],
+     "scope_map": {"GROUP_UUID": ["openid", "profile"]},
+     "federation": {
+       "authority_hints": ["https://ta.example"],
+       "organization_name": "Example organization",
+       "organization_uri": "https://example.org"
+     }
+   }
+
+The signed entity configuration is at
+``/oauth2/openid/CLIENT/.well-known/openid-federation``. It uses the
+application's current signing key, publishes its unrevoked public signing keys,
+and advertises ``client_registration_types_supported: ["explicit"]``. The
+federation token endpoint is ``/oauth2/openid/CLIENT/token``. Existing explicit
+clients continue to use their assigned client ID and HTTP Basic secret.
+
+Automatic registration is a separate administrator decision. Enable it only
+with at least one pinned trust anchor::
+
+   {
+     "automatic_registration": true,
+     "authority_hints": ["https://ta.example"],
+     "trust_anchors": [{
+       "entity_id": "https://ta.example",
+       "keys": [{"kty": "EC", "crv": "P-256", "x": "...", "y": "...", "kid": "ta-1"}]
+     }],
+     "entity_configuration_lifetime": 86400,
+     "rp_cache_ttl": 3600,
+     "request_object_max_age": 300
+   }
+
+Unknown RP entity IDs are then resolved through the trust anchor's signed
+resolve response. DGP accepts only ``openid_relying_party`` metadata declaring
+automatic registration, HTTPS redirects, authorization code, and
+``private_key_jwt``. Inline, signed, or issuer-bound remote JWKS representations
+are supported by the shared Grindvakt implementation. Cached registrations are
+bound to the application revision and expire at the earlier of ``rp_cache_ttl``
+or the signed trust-chain deadline. Editing the application deletes its cache.
+
+Signed request objects require the RP issuer, this OP as audience, ``iat``,
+``exp``, and a single-use ``jti`` or nonce. Conflicting signed and outer values
+are rejected. Client assertions are verified against the resolved RP keys and
+their ``jti`` values are atomically consumed in the shared Valkey replay store.
+Pairwise RPs must register one
+redirect sector or a valid ``sector_identifier_uri`` containing every redirect;
+DGP derives an opaque subject from the OP, sector, and person.
+
+Valkey also arbitrates authorization-code and refresh-token replay across all
+application replicas. Markers use protocol-derived expirations and contain only
+keyed token digests, never tokens or claims. If Valkey is unavailable, issuance
+fails closed and ``/status`` reports unavailable; durable grants remain in
+PostgreSQL and a failed replay write does not consume their artifacts.
+
+``ca_pem`` may extend normal Web PKI trust for a private federation. It is public
+CA material, limited to 64 KiB, and must not contain private keys. Trust-anchor
+keys remain the authority for federation decisions; TLS alone never registers an
+RP.
+
 Authorization code flow
 -----------------------
 

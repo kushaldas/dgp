@@ -386,6 +386,14 @@ CREATE TABLE oauth_client (
     revision bigint NOT NULL DEFAULT 1,
     deleted_at timestamptz
 );
+CREATE TABLE oauth_federation_client (
+    oauth_client_id uuid NOT NULL REFERENCES oauth_client(id) ON DELETE CASCADE,
+    entity_id text NOT NULL CHECK (length(entity_id) BETWEEN 1 AND 2048),
+    client jsonb NOT NULL,
+    template_revision bigint NOT NULL,
+    expires_at timestamptz NOT NULL,
+    PRIMARY KEY (oauth_client_id, entity_id)
+);
 CREATE TABLE oauth_key (
     id uuid PRIMARY KEY,
     client_id uuid NOT NULL REFERENCES oauth_client(id),
@@ -417,6 +425,8 @@ CREATE TABLE oauth_pending (
 CREATE TABLE oauth_grant (
     id uuid PRIMARY KEY,
     client_id uuid NOT NULL REFERENCES oauth_client(id),
+    rp_client_id text NOT NULL,
+    subject text NOT NULL,
     principal_kind text NOT NULL CHECK(principal_kind IN ('session','service')),
     principal_hash text NOT NULL,
     requested_scopes jsonb NOT NULL,
@@ -435,10 +445,6 @@ CREATE TABLE oauth_artifact (
     scopes jsonb NOT NULL DEFAULT '[]'
 );
 CREATE INDEX oauth_artifact_grant ON oauth_artifact(grant_id);
-CREATE TABLE oauth_token_use (
-    token_hash text PRIMARY KEY,
-    expires_at timestamptz NOT NULL
-);
 -- Service-bound OAuth clients.
 -- A service binding holds only the reference to an independently revocable API
 -- credential. Replacing it retires client-credentials grants at their next use.

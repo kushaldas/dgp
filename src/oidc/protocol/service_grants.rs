@@ -134,7 +134,7 @@ pub(super) async fn issue(
         return Err(ApiError::Forbidden.into());
     };
     let grant = Uuid::new_v4();
-    sql::exec(tx,"INSERT INTO oauth_grant(id,client_id,principal_kind,principal_hash,requested_scopes,issued_scopes,expires_at,client_credentials) VALUES($1,$2,'service',$3,$4,$5,$6,$7)",vec![grant.into(),app.id.into(),hash.into(),json!(requested).into(),json!(issued).into(),expiry.into(),(!exchange).into()]).await?;
+    sql::exec(tx,"INSERT INTO oauth_grant(id,client_id,rp_client_id,subject,principal_kind,principal_hash,requested_scopes,issued_scopes,expires_at,client_credentials) VALUES($1,$2,$3,$4,'service',$5,$6,$7,$8,$9)",vec![grant.into(),app.id.into(),app.name.clone().into(),access.person.ok_or(ApiError::Forbidden)?.to_string().into(),hash.into(),json!(requested).into(),json!(issued).into(),expiry.into(),(!exchange).into()]).await?;
     let access_expiry = provider
         .codec
         .open_access_token(&result.access_token)
