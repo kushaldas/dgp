@@ -27,6 +27,12 @@ refuses a schema with pending migrations. Applied migration identities are durab
 renaming historical migration identities would incorrectly make old migrations
 appear new and is not a supported maintenance operation.
 
+The unreleased development history was consolidated into
+``m20261202_000001_initial``. A database created by an earlier checkout must be
+recreated before using this baseline; it is not an upgrade path for the former
+pre-release migration identities. From the first release onward, keep the baseline
+immutable and add a new numbered migration for every schema change.
+
 The source checkout, ``Cargo.lock``, upstream fingerprints and migration set form
 a release unit. Keep them associated with the deployed image. The local Compose
 initializer is not a secret-rotation or production-upgrade tool.

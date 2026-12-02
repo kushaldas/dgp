@@ -32,9 +32,11 @@ Soft locks and sessions
 Failed authentication imposes a fixed two-second credential-local delay. Durable
 global, peer and peer/account buckets limit repeated ceremonies for one minute
 across HTTP and LDAP without creating a renewable victim-account lock. A support
-operator can clear the short delay and diagnostic failure count through
-``POST /api/v1/persons/{uuid}/softlock-reset``. The operation includes separate
-Unix soft locks and does not change passwords or bypass policy.
+directory accepts 5,000 ceremonies globally, 1,000 from one peer and 20 for one
+peer/account pair per window; the larger peer budget accommodates shared gateways
+and NATs. A support operator can clear the short delay and diagnostic failure
+count through ``POST /api/v1/persons/{uuid}/softlock-reset``. The operation
+includes separate Unix soft locks and does not change passwords or bypass policy.
 
 Deleting a credential invalidates its sessions. Replacing an MFA password revokes
 bound sessions and outstanding login challenges; renames and recovery-code

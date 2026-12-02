@@ -42,7 +42,7 @@ Important modules
    * - ``src/observability.rs``
      - Separate denial audits and metadata-only tracing.
    * - ``migrations/``, ``src/migration.rs``
-     - Ordered SQL schema changes and stable registered migration names.
+     - Complete initial SQL baseline followed by ordered schema changes with stable registered names.
    * - ``web/``
      - Embedded local portal and administration assets.
    * - ``client/``, ``unix/``
@@ -84,8 +84,10 @@ are deliberately separate.
 Changes and documentation
 -------------------------
 
-Add a migration without renaming applied history; register its stable name in the
-migrator. Update the API generator/contract, the relevant workflow documentation
-and implementation status when behavior changes. Record significant design and
-trust-boundary decisions in an ADR. Keep Rust documentation/comments explanatory,
-and verify formatting, Clippy, tests and rustdoc inside containers.
+Keep ``0001_initial.sql`` and its registered identity immutable after the first
+release. Add later migrations without renaming applied history, and register each
+stable name in the migrator. Update the API generator/contract, the relevant
+workflow documentation and implementation status when behavior changes. Record
+significant design and trust-boundary decisions in an ADR. Keep Rust
+documentation/comments explanatory, and verify formatting, Clippy, tests and
+rustdoc inside containers.

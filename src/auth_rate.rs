@@ -6,7 +6,8 @@ use std::net::IpAddr;
 use uuid::Uuid;
 
 const GLOBAL_LIMIT: i32 = 5_000;
-const PEER_LIMIT: i32 = 120;
+// Shared gateways and NATs may legitimately authenticate many distinct accounts.
+const PEER_LIMIT: i32 = 1_000;
 const PEER_ACCOUNT_LIMIT: i32 = 20;
 
 /// Count one authentication ceremony without storing a network address or account name.

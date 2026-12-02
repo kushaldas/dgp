@@ -17,7 +17,9 @@ Failed attempts consume the challenge and impose only a fixed two-second
 credential-local delay. A replica-shared PostgreSQL limiter independently bounds
 one-minute global, peer and peer-plus-account attempt buckets across browser login,
 Unix-password authentication and LDAP password bind. Bucket identifiers are keyed
-digests; raw network addresses and account names are not retained. This keeps a
+digests; raw network addresses and account names are not retained. The fixed
+ceilings are 5,000 global, 1,000 per peer and 20 per peer/account per minute, so a
+shared gateway does not inherit the narrow victim-account budget. This keeps a
 caller from escalating a named victim credential into a renewable long-term lock.
 Password strength uses zxcvbn with account-specific inputs and a mandatory length
 floor. Expensive hashing runs on blocking workers with fixed Argon2id parameters.
