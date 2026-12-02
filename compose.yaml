@@ -147,6 +147,16 @@ services:
     environment:
       DGP_TEST_HOME_MOUNT: "1"
 
+  unix-debian-tests:
+    <<: *native-test
+    image: dgp-unix-debian-tests:dev
+    build:
+      context: .
+      dockerfile: tests/unix-distros/Dockerfile
+      args:
+        DGP_BASE: debian
+        DGP_DISTRO: debian
+
   unix-ubuntu-tests:
     <<: *native-test
     image: dgp-unix-ubuntu-tests:dev

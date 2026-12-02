@@ -28,8 +28,14 @@ current groups permit login.
 Install the client and adapters
 -------------------------------
 
-Install ``client/`` with its ``unix`` extra in a root-managed Python 3.15
-environment. Build ``unix/Makefile`` using the target distribution's compiler,
+Prefer the :doc:`distribution packages <../development/packages>` for Debian 13+,
+Ubuntu 24.04+, AlmaLinux 10+ and Fedora 44+. They use system Python 3.12+ and
+system cryptography 41+, and install the CLI, daemons and native adapters together.
+The named baseline releases are tested; newer releases need a matching package
+build and validation against their Python ABI and native libraries.
+
+For source installations, install ``client/`` with its ``unix`` extra in a
+root-managed Python 3.12+ environment. Build ``unix/Makefile`` using the target distribution's compiler,
 json-c, PAM and TPM2-TSS development packages plus pkg-config. Install:
 
 * ``libnss_dgp.so.2`` in the distribution's NSS library directory;
@@ -41,6 +47,11 @@ json-c, PAM and TPM2-TSS development packages plus pkg-config. Install:
 The tasks service is required by unixd. Copy ``unix/unixd.example.toml`` to
 ``/etc/dgp/unixd.toml``, set verified HTTPS origin/CA and allowed POSIX login groups.
 An empty ``pam_allowed_login_groups`` denies every directory login.
+
+Packages already install ``/etc/dgp/unixd.toml`` and units under
+``/usr/lib/systemd/system``. Their entrypoints use ``/usr/bin`` and TPM helper
+uses ``/usr/libexec/dgp-tpm``. Installation does not enable services or alter
+NSS/PAM policy. Configure the CA, origin and groups before enabling the units.
 
 NSS and PAM
 -----------

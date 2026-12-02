@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+if [ "$1" = configure ]; then
+    py3compile -p dgp-client
+    ldconfig
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+        # Restart already active services on upgrade; never enable a new install.
+        systemctl try-restart dgp-unixd-tasks.service dgp-unixd.service || true
+    fi
+fi

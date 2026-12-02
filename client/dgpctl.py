@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Command-line administration for the versioned DGP API; requires Python 3.15."""
+"""Command-line administration for the versioned DGP API; requires Python 3.12+."""
 
 import argparse
 import datetime as dt

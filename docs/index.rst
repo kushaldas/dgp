@@ -64,6 +64,7 @@ using the complete :doc:`reference/http-api`.
    reference/troubleshooting
    development/architecture
    development/testing
+   development/packages
    development/documentation
    development/decisions
 

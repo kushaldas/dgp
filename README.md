@@ -172,7 +172,12 @@ password/TOTP sign-in. Sessions start read-only; **Enable changes** reauthentica
 with the original credential. Credential edits have explicit commit/cancel controls.
 Set `DGP_ORIGIN` to the exact HTTPS origin users visit before enrolling passkeys.
 
-The Python 3.15 client lives in `client/` (`uv tool install ./client`). Configure
+The Python 3.12+ client lives in `client/` (`uv tool install ./client`). Python 3.15
+remains supported. Linux packages use distribution Python and cryptography.
+Build tested DEB/RPM packages with `just deb`, `just deb ubuntu24.04`, `just rpm`,
+or `just rpm almalinux10`; artifacts appear under `dist/<distribution>/`.
+See [Linux packaging](docs/development/packages.rst) for installation and checks.
+Configure
 `~/.config/dgp/client.toml` with `uri` and `ca_path`, or use `DGP_URL` and `DGP_CA`.
 `dgpctl login --name alice`, `dgpctl reauth`, and `dgpctl person list -o json` share
 the portal's session and authorization rules. Service automation can set

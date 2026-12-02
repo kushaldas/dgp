@@ -30,14 +30,14 @@ docker compose build init
 docker compose --profile test run --rm --no-deps checks
 # Tests copy the release tester binary, so the application image must exist first.
 docker compose build app
-docker compose build tests home-tests unix-ubuntu-tests unix-fedora-tests unix-almalinux-tests
+docker compose build tests home-tests unix-debian-tests unix-ubuntu-tests unix-fedora-tests unix-almalinux-tests
 docker compose up -d --wait app
 # Precreate only the collector's output file with its container UID.
 docker compose --profile test run --rm --no-deps --entrypoint sh tests -c 'touch /data/migrations.d/otel-traces.jsonl && chown 10001:10001 /data/migrations.d/otel-traces.jsonl'
 docker compose --profile test up -d telemetry
 docker compose --profile test run --rm --use-aliases tests
 docker compose --profile test run --rm home-tests
-for distro in ubuntu fedora almalinux; do
+for distro in debian ubuntu fedora almalinux; do
     docker compose --profile test run --rm "unix-$distro-tests"
 done
 # Docker preserves the application's distinct stdout/stderr streams here.

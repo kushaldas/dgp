@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+ldconfig
+if [ -d /run/systemd/system ]; then systemctl daemon-reload; fi
+# Cache keys, homes and local login policy are administrator-owned data.

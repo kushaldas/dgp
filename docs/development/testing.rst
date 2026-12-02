@@ -26,7 +26,7 @@ The sequence covers:
    images that copy its exact ``dgp-oidc-test`` binary.
 3. API, browser, PostgreSQL and real protocol integration tests.
 4. A separate disposable mount-capable home-test client.
-5. Native Ubuntu, Fedora and AlmaLinux NSS/PAM clients.
+5. Native Debian, Ubuntu, Fedora and AlmaLinux NSS/PAM clients using system Python.
 6. Separate authentication stdout and diagnostic stderr inspection, actual verified
    OTLP export and collector outage.
 7. Database verification, declarative SIGHUP/startup reconciliation, application
@@ -53,7 +53,9 @@ Use the existing tooling service after building it::
 mount the DGP checkout and read-only sibling Tunnelbana tree with named Cargo and
 target caches. Rust and Python dependency versions are recorded in ``Cargo.lock``
 and ``uv.lock``. Python 3.13 inside the application image serves Tunnelbana's
-embedded runtime; it is independent of the Python 3.15 client/test environment.
+embedded runtime; it is independent of the Python 3.15 acceptance-test environment
+and the Python 3.12+ client support range. Distribution clients deliberately use
+their OS Python and cryptography packages rather than the acceptance lock.
 
 Focused acceptance work
 -----------------------
@@ -130,10 +132,23 @@ policy, and WebKit through the system trust store. HTTPS verification stays on.
 Native integration
 ~~~~~~~~~~~~~~~~~~
 
+Run the four system-Python clients independently with ``just test-client`` or
+``sh scripts/test-client.sh``. This creates an isolated ``dgp-client-test``
+directory server, builds the native clients, and runs verified HTTPS CLI requests,
+NSS/PAM, local fallback, revocation, offline cache and home preparation checks.
+Python/cryptography versions appear in each result. Builds disable pip dependency
+resolution and build isolation, so no downloaded interpreter or dependency can
+hide incompatibility with the distribution packages.
+
+``just packages`` additionally checks install, runtime, upgrade, modified config
+preservation and removal of each DEB/RPM in a fresh distribution image. These
+checks load the packaged native modules and start the installed daemon commands.
+See :doc:`packages` for targets and artifacts.
+
 Native Linux containers exercise real NSS/PAM libraries, local-account fallback,
 revocation, offline behavior and collisions. They do not boot systemd. The suite
 covers inactive SELinux handling, not enforcing host-policy correctness. Non-Linux
-NSS/PAM adapters remain pending. A passing container test is evidence for its
+NSS/PAM adapters other than the separately tested FreeBSD adapter remain pending. A passing container test is evidence for its
 scenario, not a claim that every target feature or production deployment is complete.
 
 Documentation validation

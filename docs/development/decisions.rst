@@ -56,8 +56,10 @@ Decisions
 * :download:`0039: Custom schema and attribute grants <../adr/0039-custom-schema-and-attribute-grants.md>`
 * :download:`0040: Native FreeBSD host adapter <../adr/0040-native-freebsd-host-adapter.md>`
 * :download:`0041: Browser workflows and reproducible presentation checks <../adr/0041-browser-acceptance.rst>`
+* :download:`0042: System Python clients and distribution packages <../adr/0042-system-python-client-packages.rst>`
 
 .. toctree::
    :hidden:
 
    ../adr/0041-browser-acceptance
+   ../adr/0042-system-python-client-packages

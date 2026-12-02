@@ -2,7 +2,8 @@ Command-line client
 ===================
 
 The ``client/`` package supplies ``dgpctl`` and the integration worker commands.
-It requires Python 3.15 or later. Python 3.15 is a stable supported release.
+It requires Python 3.12 or later, including stable Python 3.15. Linux packages
+use the distribution's system Python; see :doc:`../development/packages`.
 For a managed client environment, install with uv::
 
     uv tool install ./client

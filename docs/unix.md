@@ -3,7 +3,7 @@
 This page describes the Linux integration. For native FreeBSD NSS/OpenPAM, rc.d
 services and nullfs homes, use the [FreeBSD manual](integrations/freebsd.rst).
 
-Install `client/` with its `unix` extra into a root-managed Python 3.15 environment. It provides
+Install the matching [DEB/RPM package](development/packages.rst), or install `client/` with its `unix` extra into a root-managed Python 3.12+ environment. It provides
 `dgp-unixd`, `dgp-unixd-tasks` and `dgp-authorized-keys`. Build `unix/Makefile` with the distribution's
 C compiler, json-c, PAM and TPM2-TSS development packages (`libtss2-dev` and
 `pkg-config` on Debian). Install the compiled `dgp-tpm` helper in
@@ -78,7 +78,7 @@ up to seven days). Remote revocation cannot reach a disconnected host; use a sho
 ceiling or zero when offline login is unsuitable. The separate FreeBSD adapter
 uses kernel `getpeereid` credentials. Linux integration tests use real glibc `getent`, `id` and
 PAM on Debian, Ubuntu 24.04, Fedora 44 and AlmaLinux 10. The extra distribution
-containers install the client package in a Python 3.15 virtual environment.
+containers install the client package using system Python and system cryptography.
 
 
 ## Local group membership and Unix names
@@ -241,13 +241,16 @@ existing machine, retain its intended authselect configuration and integrate the
 service example without overwriting managed `system-auth` files. Keep `dgp` first
 in the passwd/group NSS order, with `systemd` last where it is used.
 
-The normal `scripts/test.sh` harness builds and runs all three extra clients.
+The normal `scripts/test.sh` harness builds and runs all four system-Python clients.
 Each compiles `libnss_dgp.so.2` and `pam_dgp.so` using its native compiler/libraries
-with warnings as errors, and exercises six scenarios against the real TLS server:
+with warnings as errors, and exercises seven scenarios against the real TLS server:
+installed CLI/schema requests over verified HTTPS;
 name/numeric/group lookups; directory password login and stable home creation;
 local passwords and shadow expiry; revoked-directory and unknown-account denial;
 bounded offline login with local fallback; and local/directory name collisions.
-The Python runtime dependencies come from the acceptance lock. Test containers
+The native client matrix uses the distribution's Python and cryptography packages,
+including Debian 13, Ubuntu 24.04, Fedora 44 and AlmaLinux 10. Run it independently
+with `just test-client`. Test containers
 mount only isolated TLS credentials, never host account files, homes or a Docker
 socket. These tests do not boot systemd or validate enforcing SELinux policy;
 the separate Debian software-TPM and privileged bind-mount tests remain in place.

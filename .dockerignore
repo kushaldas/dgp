@@ -10,3 +10,6 @@ test-results
 *.pem
 *.key
 *.crt
+dist
+client/build
+client/*.egg-info

@@ -13,3 +13,6 @@ test-results/
 
 /unix/dgp-tpm
 /unix/*.so.1
+/dist/
+/client/build/
+/client/*.egg-info/

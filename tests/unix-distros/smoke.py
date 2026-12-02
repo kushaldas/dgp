@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 from uuid import uuid4
+import cryptography
 
 from dgp_client import ApiError, Client
 from dgp_unix import Handler, Provider, Server
@@ -36,7 +37,20 @@ def daemon(path,provider,mode):
 def main():
     """Keep every OS/account/PAM mutation inside this disposable client container."""
     distro=os.environ['DGP_TEST_DISTRO'];results=[]
+    assert sys.executable == '/usr/bin/python3'
+    assert str(Path(cryptography.__file__)).startswith('/usr/lib')
     api=Client(os.environ['DGP_TEST_URL'],'/run/dgp/ca.crt',Path('/run/dgp/bootstrap-token').read_text().strip())
+    # Execute installed entrypoints using OS Python, including real TLS/JSON I/O.
+    for tool in ['dgpctl', 'dgp-unixd', 'dgp-unixd-tasks', 'dgp-authorized-keys', 'dgp-mail-sender']:
+        command(tool, '--help')
+    cli_env=dict(os.environ, DGP_URL=os.environ['DGP_TEST_URL'], DGP_CA='/run/dgp/ca.crt',
+                 DGP_API_TOKEN=Path('/run/dgp/bootstrap-token').read_text().strip(), DGP_OUTPUT='json',
+                 DGP_SESSION_DIR='/tmp/dgp-cli-state')
+    schema=subprocess.run(['dgpctl','system','download-schema'], env=cli_env,
+                          capture_output=True, text=True, timeout=30)
+    assert schema.returncode == 0, schema.stderr
+    assert json.loads(schema.stdout)['openapi'] == '3.1.0'
+    results.append('system-python-cli-and-verified-https')
     user=api.request('POST','/api/v1/persons',{'name':'host_'+uuid4().hex[:20],'display_name':'Native host test'})
     group=api.request('POST','/api/v1/groups',{'name':'host_group_'+uuid4().hex[:20]})
     for value in (user,group):
@@ -68,7 +82,7 @@ def main():
     original=nss.read_text()
     nss.write_text(re.sub(r'^(passwd|group):.*$',r'\1: dgp files',original,flags=re.MULTILINE))
     pam=Path('/etc/pam.d/dgp-host-test')
-    pam.write_text(Path('/opt/dgp/pam/'+('debian-service' if distro=='ubuntu' else 'redhat-service')).read_text())
+    pam.write_text(Path('/opt/dgp/pam/'+('debian-service' if distro in ('ubuntu','debian') else 'redhat-service')).read_text())
     local='dgp_local';local_password='Cedar-lantern-lilac-acorn-'+uuid4().hex
     command('useradd','-m','-s','/bin/sh',local)
     command('chpasswd',input=local+':'+local_password+'\n')
@@ -128,7 +142,8 @@ def main():
         probe(user['name'],local_password)
         probe(user['name'],password,success=False)
         results.append('local-name-collision-precedence')
-    print(json.dumps({'distribution':distro,'python':sys.version.split()[0],'passed':results}))
+    print(json.dumps({'distribution':distro,'python':sys.version.split()[0],
+                      'cryptography':cryptography.__version__,'passed':results}))
 
 
 if __name__=='__main__':main()

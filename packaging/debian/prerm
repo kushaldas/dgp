@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+py3clean -p dgp-client
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    systemctl disable --now dgp-unixd.service dgp-unixd-tasks.service || true
+fi
