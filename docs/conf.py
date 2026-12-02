@@ -1,8 +1,8 @@
 """Sphinx configuration for DGP's versioned, offline-readable manual."""
 
 project = "DGP"
-author = "DGP contributors"
-copyright = "2026, DGP contributors"
+author = "Kushal Das <mail@kushaldas.in>"
+copyright = "2026, Kushal Das"
 version = "0.1"
 release = "0.1.0"
 root_doc = "index"
