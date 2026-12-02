@@ -1,0 +1,63 @@
+name: Manual acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      dgp_ref:
+        description: Branch, tag, SHA, or refs/pull/NUMBER/merge; blank uses the selected workflow branch
+        required: false
+        type: string
+      suite:
+        description: Acceptance suite to run
+        required: true
+        default: full
+        type: choice
+        options:
+          - full
+          - clients
+          - ui
+
+permissions:
+  contents: read
+
+concurrency:
+  group: manual-acceptance-${{ inputs.dgp_ref || github.ref }}-${{ inputs.suite }}
+  cancel-in-progress: false
+
+env:
+  TUNNELBANA_REVISION: 4acc538ada14b289b4c29006dc3d94368baf8987
+
+jobs:
+  acceptance:
+    name: ${{ inputs.suite }} acceptance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    defaults:
+      run:
+        working-directory: dgp
+    steps:
+      - name: Check out DGP
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.dgp_ref || github.ref }}
+          path: dgp
+          persist-credentials: false
+
+      - name: Check out the pinned Tunnelbana source
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: SUNET/tunnelbana
+          ref: ${{ env.TUNNELBANA_REVISION }}
+          path: tunnelbana
+          persist-credentials: false
+
+      - name: Run the selected acceptance suite
+        env:
+          SUITE: ${{ inputs.suite }}
+        run: |
+          case "$SUITE" in
+            full) sh scripts/test.sh ;;
+            clients) sh scripts/test-client.sh ;;
+            ui) sh scripts/test-ui.sh ;;
+            *) exit 2 ;;
+          esac

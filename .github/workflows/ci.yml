@@ -1,0 +1,304 @@
+name: CI
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pull-request-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  TUNNELBANA_REVISION: 4acc538ada14b289b4c29006dc3d94368baf8987
+
+jobs:
+  changes:
+    name: Classify changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      clients: ${{ steps.classify.outputs.clients }}
+      code: ${{ steps.classify.outputs.code }}
+      docs: ${{ steps.classify.outputs.docs }}
+      image: ${{ steps.classify.outputs.image }}
+      rust: ${{ steps.classify.outputs.rust }}
+    steps:
+      - name: Check out DGP
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          path: dgp
+          persist-credentials: false
+
+      - name: Classify changed files
+        id: classify
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          clients=false
+          code=false
+          docs=false
+          image=false
+          rust=false
+
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              docs/openapi.json|docs/tunnelbana-source.sha256)
+                docs=true
+                code=true
+                ;;
+              README.md|LICENSE|docs/*|packaging/README.rst|tooling/README.md|web/vendor/README.md)
+                docs=true
+                continue
+                ;;
+              *)
+                code=true
+                ;;
+            esac
+
+            case "$path" in
+              client/*|unix/*|tests/unix-distros/*|scripts/test-client.sh)
+                clients=true
+                ;;
+            esac
+
+            case "$path" in
+              Cargo.toml|Cargo.lock|src/*|migrations/*|web/*|docs/openapi.json|docs/tunnelbana-source.sha256|scripts/checks.sh|Dockerfile|compose.yaml)
+                rust=true
+                ;;
+            esac
+
+            case "$path" in
+              Dockerfile|.dockerignore|compose.yaml|config/*|deploy/*)
+                image=true
+                ;;
+            esac
+          done < <(git -C dgp diff --name-only -z "$BASE_SHA" "$HEAD_SHA")
+
+          {
+            echo "clients=$clients"
+            echo "code=$code"
+            echo "docs=$docs"
+            echo "image=$image"
+            echo "rust=$rust"
+          } >> "$GITHUB_OUTPUT"
+
+  docs:
+    name: Documentation
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: dgp
+    steps:
+      - name: Check out DGP
+        uses: actions/checkout@v7.0.1
+        with:
+          path: dgp
+          persist-credentials: false
+
+      - name: Build and verify documentation
+        run: sh docs/build.sh
+
+  source-checks:
+    name: Source checks
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: dgp
+    steps:
+      - name: Check out DGP
+        uses: actions/checkout@v7.0.1
+        with:
+          path: dgp
+          persist-credentials: false
+
+      - name: Check shell syntax
+        run: find . -type f -name '*.sh' -not -path './.git/*' -exec sh -n {} +
+
+      - name: Check Python syntax with Python 3.15
+        run: |
+          docker run --rm \
+            --volume "$PWD:/workspace:ro" \
+            --workdir /workspace \
+            --env PYTHONPYCACHEPREFIX=/tmp/pycache \
+            python:3.15-slim-trixie \
+            python -m compileall -q client radius scripts sync tests tooling
+
+      - name: Check Compose configuration
+        run: docker compose config --quiet
+
+  rust:
+    name: Rust checks
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: dgp
+    steps:
+      - name: Check out DGP
+        uses: actions/checkout@v7.0.1
+        with:
+          path: dgp
+          persist-credentials: false
+
+      - name: Check out the pinned Tunnelbana source
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: SUNET/tunnelbana
+          ref: ${{ env.TUNNELBANA_REVISION }}
+          path: tunnelbana
+          persist-credentials: false
+
+      - name: Run formatting, Clippy, unit tests, and rustdoc
+        run: |
+          docker compose build init
+          docker compose --profile test run --rm --no-deps checks
+
+  python-client:
+    name: Python ${{ matrix.python }} client
+    needs: changes
+    if: needs.changes.outputs.clients == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.15']
+    defaults:
+      run:
+        working-directory: dgp
+    steps:
+      - name: Check out DGP
+        uses: actions/checkout@v7.0.1
+        with:
+          path: dgp
+          persist-credentials: false
+
+      - name: Install the client and exercise its commands
+        env:
+          PYTHON_VERSION: ${{ matrix.python }}
+        run: |
+          docker run --rm \
+            --volume "$PWD/client:/source:ro" \
+            "python:$PYTHON_VERSION-slim-trixie" \
+            sh -eu -c '
+              cp -a /source /tmp/client
+              python -m pip install --disable-pip-version-check --root-user-action=ignore "/tmp/client[unix]"
+              dgpctl --help >/dev/null
+              dgp-unixd --help >/dev/null
+              dgp-unixd-tasks --help >/dev/null
+              dgp-authorized-keys --help >/dev/null
+              dgp-mail-sender --help >/dev/null
+            '
+
+  native-clients:
+    name: Native client (${{ matrix.distro }})
+    needs: changes
+    if: needs.changes.outputs.clients == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: debian
+            base: debian
+          - distro: ubuntu
+            base: ubuntu
+          - distro: fedora
+            base: fedora
+          - distro: almalinux
+            base: almalinux
+    defaults:
+      run:
+        working-directory: dgp
+    steps:
+      - name: Check out DGP
+        uses: actions/checkout@v7.0.1
+        with:
+          path: dgp
+          persist-credentials: false
+
+      - name: Build the system-Python client image
+        env:
+          DGP_BASE: ${{ matrix.base }}
+          DGP_DISTRO: ${{ matrix.distro }}
+        run: |
+          docker build \
+            --file tests/unix-distros/Dockerfile \
+            --build-arg "DGP_BASE=$DGP_BASE" \
+            --build-arg "DGP_DISTRO=$DGP_DISTRO" \
+            --target test \
+            .
+
+  image:
+    name: Application image
+    needs: changes
+    if: needs.changes.outputs.image == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: dgp
+    steps:
+      - name: Check out DGP
+        uses: actions/checkout@v7.0.1
+        with:
+          path: dgp
+          persist-credentials: false
+
+      - name: Check out the pinned Tunnelbana source
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: SUNET/tunnelbana
+          ref: ${{ env.TUNNELBANA_REVISION }}
+          path: tunnelbana
+          persist-credentials: false
+
+      - name: Build the release application image
+        run: docker build --build-context tunnelbana=../tunnelbana --tag dgp:ci .
+
+  result:
+    name: PR result
+    if: always()
+    needs: [changes, docs, source-checks, rust, python-client, native-clients, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify required jobs
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          DOCS_RESULT: ${{ needs.docs.result }}
+          SOURCE_RESULT: ${{ needs.source-checks.result }}
+          RUST_RESULT: ${{ needs.rust.result }}
+          PYTHON_CLIENT_RESULT: ${{ needs.python-client.result }}
+          NATIVE_CLIENTS_RESULT: ${{ needs.native-clients.result }}
+          IMAGE_RESULT: ${{ needs.image.result }}
+        shell: bash
+        run: |
+          for result in \
+            "$CHANGES_RESULT" \
+            "$DOCS_RESULT" \
+            "$SOURCE_RESULT" \
+            "$RUST_RESULT" \
+            "$PYTHON_CLIENT_RESULT" \
+            "$NATIVE_CLIENTS_RESULT" \
+            "$IMAGE_RESULT"
+          do
+            case "$result" in
+              success|skipped) ;;
+              *) exit 1 ;;
+            esac
+          done
