@@ -14,7 +14,6 @@ nitpicky = True
 html_theme = "sphinx_rtd_theme"
 html_title = "DGP documentation"
 html_static_path = ["_static"]
-html_css_files = ["dgp.css"]
 html_theme_options = {
     "collapse_navigation": True,
     "navigation_depth": 3,
