@@ -3,8 +3,15 @@ Building and maintaining this manual
 
 The sources are reStructuredText in ``docs``. The independent uv project
 pins Sphinx 9.2.0 and ``sphinx-rtd-theme`` 3.1.0, with transitive dependencies in
-``uv.lock``. Python 3.15 is the documented build runtime. No pip-based workflow or
-application dependency changes are needed.
+``uv.lock``. The tooling supports Python 3.14 and later; the local container uses
+Python 3.15. No pip-based workflow or application dependency changes are needed.
+
+Published manual
+----------------
+
+The published manual is available at https://dgp-op.readthedocs.io. The root
+``.readthedocs.yaml`` uses Read the Docs' native uv support, the locked project in
+``docs``, and warnings-as-errors. The hosted builder currently uses Python 3.14.
 
 Container build
 ---------------

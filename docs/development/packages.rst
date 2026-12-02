@@ -4,7 +4,8 @@ Linux client packages and system Python
 The client supports Python 3.12 and later, including Python 3.15. The Unix cache
 uses AES-GCM from cryptography 41 or later. Linux packages depend on distribution
 Python and cryptography; they contain no private interpreter or downloaded wheels.
-The separate uv/Playwright and uv/Sphinx projects continue to use Python 3.15.
+The uv/Playwright project uses Python 3.15. The uv/Sphinx project supports Python
+3.14 and later, and its local container uses Python 3.15.
 
 Build targets
 -------------

@@ -2,7 +2,7 @@ Building the DGP manual
 =======================
 
 The manual uses reStructuredText, Sphinx and ``sphinx_rtd_theme``. Its Python
-3.15 dependencies are managed by uv in this directory's independent
+3.14+ dependencies are managed by uv in this directory's independent
 ``pyproject.toml`` and ``uv.lock``. The application environment is not modified.
 
 From the repository root::
