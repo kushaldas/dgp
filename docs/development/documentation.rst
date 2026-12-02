@@ -47,9 +47,9 @@ limits that a schema alone cannot express.
 Editing guidance
 ----------------
 
-Update the relevant workflow chapter and implementation-status row when a feature
+Update the relevant workflow chapter and implementation-status row when an area
 changes. Use real installed CLI syntax, immutable UUID examples and explicit
-revision semantics. Keep planned features distinct from implemented behavior.
+revision semantics. Keep deferred work distinct from implemented behavior.
 Preserve the white visual design and the requested Read the Docs theme.
 
 Add new chapters to the root toctree. Add significant architecture decisions to

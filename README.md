@@ -16,14 +16,12 @@ profiles, declarative metadata, maintenance commands, monitoring, branding and
 queued email with opt-in recovery/signup are also implemented. The status manual
 records each area's supported behavior and limits.
 
-The files in [features/](features/README.md) describe the target platform. They
-are specifications, **not claims of implemented functionality**. See the
-[implementation status](docs/implementation.md), [API contract](docs/api.md), and
-[architecture decisions](docs/adr/README.md).
-
-Features 14, 17, 18, 24 and 25 are deferred for separate work. The existing
-recoverable person-delete operation and baseline TLS/container setup remain part
-of this foundation; the deferred chapters will not be expanded for now.
+See the [implementation status](docs/implementation.md),
+[API contract](docs/api.md), and [architecture decisions](docs/adr/README.md) for
+the supported behavior and current boundaries. Replication/HA, backup/restore,
+expanded recycle-bin management, hardening expansion, and planning/sizing remain
+deferred. The existing recoverable person-delete operation and baseline
+TLS/container setup remain part of the foundation.
 
 ## Documentation
 

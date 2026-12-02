@@ -116,9 +116,8 @@ omitted and unreadable fields. Setters use the revision they read or an explicit
 supplied ``--revision``; conflicts are never silently retried.
 
 Credential, policy, integration and maintenance commands are documented in their
-respective chapters. Use ``dgpctl COMMAND --help`` for the installed syntax. The
-feature specifications sometimes show future commands; they are not the CLI
-reference for the running implementation.
+respective chapters. Use ``dgpctl COMMAND --help`` for the installed syntax; the
+documentation for the running implementation does not promise future commands.
 
 Raw requests and schema
 -----------------------

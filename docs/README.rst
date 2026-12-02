@@ -24,7 +24,7 @@ or its theme with pip. Regenerate ``reference/http-api.rst`` after changes to th
 OpenAPI document using ``uv run python tools/generate_reference.py`` in the same
 container; ``--check`` reports whether the checked-in reference is current.
 
-The sources distinguish implemented behavior from pending feature specifications.
-Update the relevant workflow chapter and the implementation-status page when a
-feature changes. Source inclusion and downloads preserve the canonical ADRs and
+The sources distinguish implemented behavior from explicitly deferred work.
+Update the relevant workflow chapter and the implementation-status page when an
+area changes. Source inclusion and downloads preserve the canonical ADRs and
 OpenAPI contract alongside the readable manual.
