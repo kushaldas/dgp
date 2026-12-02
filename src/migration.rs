@@ -8,7 +8,10 @@ pub struct Migrator;
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(m20261202_000001_initial::Migration)]
+        vec![
+            Box::new(m20261202_000001_initial::Migration),
+            Box::new(m20261202_000002_federation_consent::Migration),
+        ]
     }
 }
 
@@ -43,14 +46,45 @@ mod m20261202_000001_initial {
     }
 }
 
+/// Bind consent to the actual RP and discard ambiguous legacy approvals.
+mod m20261202_000002_federation_consent {
+    use super::*;
+
+    pub struct Migration;
+
+    impl MigrationName for Migration {
+        fn name(&self) -> &str {
+            "m20261202_000002_federation_consent"
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl MigrationTrait for Migration {
+        async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+            manager
+                .get_connection()
+                .execute_unprepared(include_str!("../migrations/0002_federation_consent.sql"))
+                .await?;
+            Ok(())
+        }
+
+        async fn down(&self, _manager: &SchemaManager) -> Result<(), DbErr> {
+            Err(DbErr::Custom(
+                "consent isolation cannot be safely reversed".into(),
+            ))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn pre_release_schema_has_one_stable_baseline() {
+    fn schema_preserves_baseline_and_adds_consent_isolation() {
         let migrations = Migrator::migrations();
-        assert_eq!(migrations.len(), 1);
+        assert_eq!(migrations.len(), 2);
+        assert_eq!(migrations[1].name(), "m20261202_000002_federation_consent");
         assert_eq!(migrations[0].name(), "m20261202_000001_initial");
     }
 }

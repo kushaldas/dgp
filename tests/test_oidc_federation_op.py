@@ -11,6 +11,8 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import uuid4
 
 import pytest
+import psycopg
+from playwright.sync_api import expect
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature, encode_dss_signature
@@ -47,6 +49,8 @@ class FederationAuthority:
         self.anchor_key = ec.generate_private_key(ec.SECP256R1())
         self.rp_key = ec.generate_private_key(ec.SECP256R1())
         self.calls = []
+        self.rp = RP
+        self.grants = ["authorization_code", "refresh_token"]
 
     def statements(self):
         now = int(time.time())
@@ -58,11 +62,11 @@ class FederationAuthority:
             "metadata": {"federation_entity": {"federation_resolve_endpoint": ANCHOR + "/resolve"}},
         }, "entity-statement+jwt")
         rp = jwt(self.rp_key, "rp-key", {
-            "iss": RP, "sub": RP, "iat": now, "exp": now + 600, "jwks": rp_jwks,
+            "iss": self.rp, "sub": self.rp, "iat": now, "exp": now + 600, "jwks": rp_jwks,
             "metadata": {"openid_relying_party": {}},
         }, "entity-statement+jwt")
         subordinate = jwt(self.anchor_key, "anchor-key", {
-            "iss": ANCHOR, "sub": RP, "iat": now, "exp": now + 600,
+            "iss": ANCHOR, "sub": self.rp, "iat": now, "exp": now + 600,
             "jwks": rp_jwks, "metadata": {"openid_relying_party": {}},
         }, "entity-statement+jwt")
         metadata = {"openid_relying_party": {
@@ -72,8 +76,12 @@ class FederationAuthority:
             "token_endpoint_auth_method": "private_key_jwt", "subject_type": "pairwise",
             "scope": "openid profile", "client_name": "Federated test RP", "jwks": rp_jwks,
         }}
+        if self.grants is None:
+            del metadata["openid_relying_party"]["grant_types"]
+        else:
+            metadata["openid_relying_party"]["grant_types"] = self.grants
         resolved = jwt(self.anchor_key, "anchor-key", {
-            "iss": ANCHOR, "sub": RP, "iat": now, "exp": now + 300,
+            "iss": ANCHOR, "sub": self.rp, "iat": now, "exp": now + 300,
             "metadata": metadata, "trust_chain": [rp, subordinate, anchor],
         }, "resolve-response+jwt")
         return anchor, resolved
@@ -92,7 +100,7 @@ class FederationAuthority:
                     body = anchor.encode()
                 elif self.path.startswith("/resolve?"):
                     query = parse_qs(urlsplit(self.path).query)
-                    if query.get("sub") != [RP] or query.get("trust_anchor") != [ANCHOR]:
+                    if query.get("sub") != [authority.rp] or query.get("trust_anchor") != [ANCHOR]:
                         self.send_response(400); self.end_headers(); return
                     body = resolved.encode()
                 else:
@@ -125,15 +133,16 @@ def authority():
     value.close()
 
 
-def create_op(api, group, federation):
+def create_op(api, group, federation, public=False):
     name = "fedop_" + uuid4().hex
     response = api.post("/api/v1/system/oauth2", data={"name": name, "config": {
-        "display_name": "Federation OP", "redirect_uris": [REDIRECT],
+        "display_name": "Federation OP", "redirect_uris": [REDIRECT], "public": public,
         "scope_map": {group["uuid"]: ["openid", "profile"]}, "federation": federation,
     }})
     assert response.status == 201, response.text()
     result = response.json()
-    result["secret"] = api.get(f"/api/v1/system/oauth2/{name}/secret").json()["secret"]
+    if not public:
+        result["secret"] = api.get(f"/api/v1/system/oauth2/{name}/secret").json()["secret"]
     return result
 
 
@@ -147,10 +156,11 @@ def verify_es256(token, public_key):
     return json.loads(unb64(head)), json.loads(unb64(body))
 
 
-def test_federation_op_defaults_to_explicit_registration(api, anonymous, person, base_url):
+@pytest.mark.parametrize("public", [False, True])
+def test_federation_op_defaults_to_explicit_registration(api, anonymous, person, base_url, public):
     group = create_group(api)
     replace_members(api, group, [person["uuid"]])
-    app = create_op(api, group, {})
+    app = create_op(api, group, {}, public=public)
     statement = anonymous.get(
         f"/oauth2/openid/{app['name']}/.well-known/openid-federation"
     )
@@ -159,17 +169,20 @@ def test_federation_op_defaults_to_explicit_registration(api, anonymous, person,
     keys = anonymous.get(f"/oauth2/openid/{app['name']}/public_key.jwk").json()["keys"]
     header = json.loads(unb64(statement.text().split(".")[0]))
     key = next(value for value in keys if value["kid"] == header["kid"])
-    public = ec.EllipticCurvePublicNumbers(
+    public_key = ec.EllipticCurvePublicNumbers(
         int.from_bytes(unb64(key["x"]), "big"), int.from_bytes(unb64(key["y"]), "big"),
         ec.SECP256R1(),
     ).public_key()
     head, body, signature = statement.text().split(".")
     raw = unb64(signature)
-    public.verify(encode_dss_signature(int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big")),
+    public_key.verify(encode_dss_signature(int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big")),
                   (head + "." + body).encode(), ec.ECDSA(hashes.SHA256()))
     claims = json.loads(unb64(body))
     assert claims["iss"] == claims["sub"] == base_url + "/oauth2/openid/" + app["name"]
     assert claims["metadata"]["openid_provider"]["client_registration_types_supported"] == ["explicit"]
+    discovery = anonymous.get(f"/oauth2/openid/{app['name']}/.well-known/openid-configuration").json()
+    for metadata in [discovery, claims["metadata"]["openid_provider"]]:
+        assert metadata["token_endpoint_auth_methods_supported"] == (["none"] if public else ["client_secret_basic"])
     response = anonymous.get("/oauth2/authorise", params={
         "op": app["name"], "client_id": RP, "redirect_uri": REDIRECT,
         "response_type": "code", "scope": "openid", "state": uuid4().hex,
@@ -177,8 +190,10 @@ def test_federation_op_defaults_to_explicit_registration(api, anonymous, person,
     assert response.status == 400
 
 
+@pytest.mark.parametrize("public", [False, True])
+@pytest.mark.parametrize("grants", [None, ["authorization_code"], ["authorization_code", "refresh_token", "client_credentials"]])
 def test_automatic_registration_request_object_cache_and_private_key_jwt(
-    api, anonymous, person, base_url, authority, db
+    api, anonymous, person, base_url, authority, db, grants, browser, public
 ):
     group = create_group(api)
     replace_members(api, group, [person["uuid"]])
@@ -186,7 +201,15 @@ def test_automatic_registration_request_object_cache_and_private_key_jwt(
         "automatic_registration": True, "authority_hints": [ANCHOR],
         "trust_anchors": [{"entity_id": ANCHOR, "keys": [public_jwk(authority.anchor_key, "anchor-key")]}],
         "ca_pem": Path("/run/dgp/ca.crt").read_text(), "rp_cache_ttl": 600,
-    })
+    }, public=public)
+    authority.grants = grants
+    discovery = anonymous.get(f"/oauth2/openid/{app['name']}/.well-known/openid-configuration").json()
+    statement = anonymous.get(f"/oauth2/openid/{app['name']}/.well-known/openid-federation").text()
+    entity_metadata = json.loads(unb64(statement.split('.')[1]))["metadata"]["openid_provider"]
+    for metadata in [discovery, entity_metadata]:
+        assert "introspection_endpoint" not in metadata
+        assert "revocation_endpoint" not in metadata
+        assert metadata["token_endpoint_auth_methods_supported"] == ["none" if public else "client_secret_basic", "private_key_jwt"]
     account = enroll(api, anonymous, person)
     login(anonymous, account)
     verifier = "verify-" + uuid4().hex + uuid4().hex
@@ -197,6 +220,17 @@ def test_automatic_registration_request_object_cache_and_private_key_jwt(
         "code_challenge_method": "S256",
     }
     now = int(time.time())
+    unsigned = anonymous.get("/oauth2/authorise", params={"op": app["name"], **params})
+    assert unsigned.status == 400, unsigned.text()
+    # Every authorization parameter must be covered by the signature.
+    for missing in ["redirect_uri", "scope", "code_challenge", "code_challenge_method", "state"]:
+        partial = jwt(authority.rp_key, "rp-key", {
+            "iss": RP, "aud": base_url + "/oauth2/openid/" + app["name"],
+            "iat": now, "exp": now + 120, "jti": uuid4().hex,
+            **{key: value for key, value in params.items() if key != missing},
+        }, "oauth-authz-req+jwt")
+        rejected = anonymous.get("/oauth2/authorise", params={"op": app["name"], **params, "request": partial})
+        assert rejected.status == 400, rejected.text()
     request_object = jwt(authority.rp_key, "rp-key", {
         "iss": RP, "aud": base_url + "/oauth2/openid/" + app["name"],
         "iat": now, "exp": now + 120, "jti": uuid4().hex, **params,
@@ -223,6 +257,7 @@ def test_automatic_registration_request_object_cache_and_private_key_jwt(
         "client_assertion": assertion,
     })
     assert tokens.status == 200, tokens.text()
+    assert bool(tokens.json().get("refresh_token")) == bool(grants and "refresh_token" in grants)
     id_token = tokens.json()["id_token"]
     id_header = json.loads(unb64(id_token.split(".")[0]))
     op_keys = anonymous.get(f"/oauth2/openid/{app['name']}/public_key.jwk").json()["keys"]
@@ -238,9 +273,58 @@ def test_automatic_registration_request_object_cache_and_private_key_jwt(
         (app["uuid"], RP),
     ).fetchone()
     assert cached == (1, True)
+    cached_client = db.execute(
+        "SELECT client FROM oauth_federation_client WHERE oauth_client_id=%s AND entity_id=%s",
+        (app["uuid"], RP),
+    ).fetchone()[0]
+    assert cached_client["grant_types"] == (["authorization_code", "refresh_token"] if grants and "refresh_token" in grants else ["authorization_code"])
+
+    def authorize_rp(rp, prompt=None):
+        signed = {**params, "client_id": rp}
+        if prompt:
+            signed["prompt"] = prompt
+        request = jwt(authority.rp_key, "rp-key", {
+            "iss": rp, "aud": discovery["issuer"], "iat": now,
+            "exp": now + 120, "jti": uuid4().hex, **signed,
+        }, "oauth-authz-req+jwt")
+        return {"op": app["name"], "client_id": rp, "request": request}
+
+    # Approval is reusable by RP A, but never by RP B under the same template.
+    repeated = anonymous.get("/oauth2/authorise", params=authorize_rp(RP)).json()
+    assert "redirect_uri" in repeated and "consent_required" not in repeated
+    authority.rp = ANCHOR + "/rp-b"
+    silent = anonymous.get("/oauth2/authorise", params=authorize_rp(authority.rp, "none")).json()
+    assert parse_qs(urlsplit(silent["redirect_uri"]).query)["error"] == ["consent_required"]
+    context = browser.new_context(storage_state=anonymous.storage_state())
+    page = context.new_page()
+    page.goto(base_url + "/ui/oauth2?" + urlencode(authorize_rp(authority.rp)))
+    expect(page.locator("#oauth-client-id")).to_have_text(authority.rp)
+    expect(page.locator("#oauth-consent")).to_be_visible()
+    context.close()
+    pending_b = anonymous.get("/oauth2/authorise", params=authorize_rp(authority.rp)).json()
+    assert pending_b["consent_required"] and pending_b["client_id"] == authority.rp
+    assert anonymous.post("/oauth2/consent", data={"flow": pending_b["flow"], "approve": True}).status == 200
+    assert db.execute("SELECT protocol_client_id FROM oauth_consent WHERE client_id=%s ORDER BY protocol_client_id", (app["uuid"],)).fetchall() == [(RP,), (authority.rp,)]
     current = api.get("/api/v1/system/oauth2/" + app["name"]).json()
     updated = api.put("/api/v1/system/oauth2/" + app["name"], data={
         "revision": current["revision"], "config": current["config"],
     })
     assert updated.status == 200
     assert db.execute("SELECT count(*) FROM oauth_federation_client WHERE oauth_client_id=%s", (app["uuid"],)).fetchone()[0] == 0
+
+
+def test_consent_migration_discards_ambiguous_approvals_and_cached_grants(db):
+    """Exercise the upgrade with legacy rows in temporary, isolated tables."""
+    with db.transaction():
+        db.execute("CREATE TEMP TABLE oauth_consent (person_id uuid, client_id uuid, scopes jsonb, PRIMARY KEY(person_id,client_id)) ON COMMIT DROP")
+        db.execute("CREATE TEMP TABLE oauth_federation_client (client jsonb) ON COMMIT DROP")
+        person_id, client_id = uuid4(), uuid4()
+        db.execute("INSERT INTO oauth_consent VALUES (%s,%s,'[\"openid\"]')", (person_id, client_id))
+        db.execute("INSERT INTO oauth_federation_client VALUES ('{}')")
+        db.execute(Path("/tests/migrations/0002_federation_consent.sql").read_text())
+        assert db.execute("SELECT count(*) FROM oauth_consent").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM oauth_federation_client").fetchone()[0] == 0
+        for rp in [RP, RP + "-b"]:
+            db.execute("INSERT INTO oauth_consent VALUES (%s,%s,'[\"openid\"]',%s)", (person_id, client_id, rp))
+        with pytest.raises(psycopg.errors.UniqueViolation), db.transaction():
+            db.execute("INSERT INTO oauth_consent VALUES (%s,%s,'[\"openid\"]',%s)", (person_id, client_id, RP))

@@ -13,3 +13,5 @@ test-results
 dist
 client/build
 client/*.egg-info
+
+.build-cache/

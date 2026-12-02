@@ -212,15 +212,15 @@ async fn discovery(
         provider.metadata.authorization_endpoint =
             format!("{}/ui/oauth2?op={}", state.origin, app.name);
         provider.metadata.token_endpoint = format!("{}/token", app.issuer(&state));
-        provider.metadata.token_endpoint_auth_methods_supported =
-            if federation.automatic_registration {
-                vec![
-                    "client_secret_basic".into(),
-                    grindvakt::client::AUTH_PRIVATE_KEY_JWT.into(),
-                ]
-            } else {
-                vec!["client_secret_basic".into()]
-            };
+        // Retain the explicit registration's actual authentication method.
+        if federation.automatic_registration {
+            provider
+                .metadata
+                .token_endpoint_auth_methods_supported
+                .push(grindvakt::client::AUTH_PRIVATE_KEY_JWT.into());
+            provider.metadata.extra.remove("introspection_endpoint");
+            provider.metadata.extra.remove("revocation_endpoint");
+        }
         provider.metadata.extra.insert(
             "client_registration_types_supported".into(),
             if federation.automatic_registration {
@@ -454,7 +454,7 @@ async fn unpack_request_object(
     max_age: u64,
 ) -> Result<(), Error> {
     let Some(index) = parameters.iter().position(|(name, _)| name == "request") else {
-        return Ok(());
+        return Err(OAuthError::invalid_request("signed request object required").into());
     };
     let (_, request) = parameters.remove(index);
     let keys = client
@@ -473,7 +473,7 @@ async fn unpack_request_object(
     }
     for (name, outer) in parameters.iter() {
         let Some(signed) = claims.extra.get(name) else {
-            continue;
+            return Err(OAuthError::invalid_request("unsigned authorization parameter").into());
         };
         if signed.as_str() != Some(outer)
             && serde_json::from_str::<Value>(outer).ok().as_ref() != Some(signed)
@@ -723,10 +723,11 @@ async fn continue_authorization(
     }
     let previous = sql::one(
         tx,
-        "SELECT scopes FROM oauth_consent WHERE person_id=$1 AND client_id=$2",
+        "SELECT scopes FROM oauth_consent WHERE person_id=$1 AND client_id=$2 AND protocol_client_id=$3",
         vec![
             access.person.ok_or(ApiError::Forbidden)?.into(),
             app.id.into(),
+            req.client_id.clone().into(),
         ],
     )
     .await?;
@@ -779,7 +780,7 @@ async fn consent(
     )
     .await?;
     let result = if input.approve {
-        sql::exec(&tx,"INSERT INTO oauth_consent(person_id,client_id,scopes) VALUES($1,$2,$3) ON CONFLICT(person_id,client_id) DO UPDATE SET scopes=EXCLUDED.scopes",vec![access.person.ok_or(ApiError::Forbidden)?.into(),app.id.into(),json!(requested(&req)).into()]).await?;
+        sql::exec(&tx,"INSERT INTO oauth_consent(person_id,client_id,protocol_client_id,scopes) VALUES($1,$2,$3,$4) ON CONFLICT(person_id,client_id,protocol_client_id) DO UPDATE SET scopes=EXCLUDED.scopes",vec![access.person.ok_or(ApiError::Forbidden)?.into(),app.id.into(),req.client_id.clone().into(),json!(requested(&req)).into()]).await?;
         issue_code(&tx, &state, &actor, &app, &provider, key, req).await?
     } else {
         error_redirect(&req, &provider, "access_denied")?

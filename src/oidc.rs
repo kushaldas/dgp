@@ -991,7 +991,12 @@ async fn resolve_federation_client(
         client_secret: None,
         redirect_uris: redirects,
         response_types: vec!["code".into()],
-        grant_types: vec!["authorization_code".into(), "refresh_token".into()],
+        // Never widen the grants authorized by the signed registration.
+        grant_types: metadata_strings(metadata, "grant_types")
+            .unwrap_or_else(|| vec!["authorization_code".into()])
+            .into_iter()
+            .filter(|grant| matches!(grant.as_str(), "authorization_code" | "refresh_token"))
+            .collect(),
         token_endpoint_auth_method: grindvakt::client::AUTH_PRIVATE_KEY_JWT.into(),
         jwks: Some(jwks),
         scope: Some(scopes),
@@ -1263,14 +1268,15 @@ async fn entity_configuration<C: ConnectionTrait>(
     provider.metadata.authorization_endpoint =
         format!("{}/ui/oauth2?op={}", state.origin, app.name);
     provider.metadata.token_endpoint = format!("{}/token", app.issuer(state));
-    provider.metadata.token_endpoint_auth_methods_supported = if federation.automatic_registration {
-        vec![
-            "client_secret_basic".into(),
-            grindvakt::client::AUTH_PRIVATE_KEY_JWT.into(),
-        ]
-    } else {
-        vec!["client_secret_basic".into()]
-    };
+    if federation.automatic_registration {
+        provider
+            .metadata
+            .token_endpoint_auth_methods_supported
+            .push(grindvakt::client::AUTH_PRIVATE_KEY_JWT.into());
+        // The global handlers only authenticate explicit registrations.
+        provider.metadata.extra.remove("introspection_endpoint");
+        provider.metadata.extra.remove("revocation_endpoint");
+    }
     provider.metadata.subject_types_supported = if federation.automatic_registration {
         vec!["public".into(), "pairwise".into()]
     } else {
