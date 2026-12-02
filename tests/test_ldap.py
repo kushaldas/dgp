@@ -6,6 +6,7 @@ import ssl
 import socket
 import subprocess
 from uuid import uuid4
+from urllib.parse import urlsplit
 
 import pytest
 from test_auth import enroll, login, grant
@@ -13,7 +14,8 @@ from test_groups import create_group, replace_members
 from test_services import owner, service, token as issue_token
 from test_unix import posix, PASSWORD, public_key
 
-BASE = 'dc=app'
+DOMAIN = urlsplit(os.environ['DGP_TEST_URL']).hostname
+BASE = ','.join('dc=' + label for label in DOMAIN.split('.'))
 URI = 'ldaps://app:3636'
 ENV = {**os.environ, 'LDAPTLS_CACERT': '/run/dgp/ca.crt', 'LDAPTLS_REQCERT': 'demand'}
 
@@ -45,19 +47,19 @@ def test_ldap_tls_projection_filters_compare_and_read_only(api, person, machine_
     group = create_group(api)
     assert replace_members(api, group, [person['uuid']]).status == 200
     root = ldap('ldapsearch', '-LLL', '-b', '', '-s', 'base', '(objectclass=*)', '+')
-    assert 'namingcontexts: dc=app' in root and 'supportedldapversion: 3' in root
+    assert 'namingcontexts: ' + BASE in root and 'supportedldapversion: 3' in root
     args = ['-LLL', '-b', BASE, f"(&(class=account)(name={person['name']})(!(name=nobody)))"]
     result = ldap('ldapsearch', *args, '*')
     assert person['uuid'] in result and person['name'] in result and key in result
     assert 'entryuuid:' not in result and 'mail:' not in result and 'legalname:' not in result
-    assert f"memberof: spn={group['name']}@app,dc=app" in result
+    assert f"memberof: spn={group['name']}@{DOMAIN},{BASE}" in result
     mapped = ldap('ldapsearch', *args, '+')
     assert person['name'] in ldap('ldapsearch', '-LLL', '-b', BASE, f"(&(name={person['name'][:10]}*)(gidnumber>=1))", 'name')
     assert ldap('ldapsearch', '-LLL', '-b', f"name={person['name']},{BASE}", '-s', 'one', '(class=*)') == ''
     assert person['name'] in ldap('ldapsearch', '-LLL', '-b', f"uuid={person['uuid']},{BASE}", '-s', 'base', '(class=*)', 'name')
     assert 'entryuuid:' in mapped and 'cn: Test Person' in mapped and 'pwdchangedtime:' in mapped
     assert ldap('ldapsearch', '-LLL', '-b', BASE, f"(&(name={person['name']})(mail=primary@example.com))", '+') == ''
-    target = f"spn={person['name']}@app,{BASE}"
+    target = f"spn={person['name']}@{DOMAIN},{BASE}"
     ldap('ldapcompare', target, 'displayname:Test Person', expected=6)
     ldap('ldapcompare', target, 'mail:primary@example.com', expected=16)
     ldap('ldapmodify', input=f'dn: {target}\nchangetype: modify\nreplace: displayname\ndisplayname: changed\n\n', expected=53)
@@ -73,8 +75,8 @@ def test_ldap_tls_projection_filters_compare_and_read_only(api, person, machine_
 
 
 def test_ldap_flexible_bind_dns_password_disable_and_anonymous_expiry(api, person, machine_password):
-    for name in [person['name'], person['uuid'], f"name={person['name']}", f"spn={person['name']}@app", f"{person['name']}@app", f"ignored={person['name']},{BASE}"]:
-        assert ldap('ldapwhoami', dn=name, password=PASSWORD).strip() == f"u: {person['name']}@app"
+    for name in [person['name'], person['uuid'], f"name={person['name']}", f"spn={person['name']}@{DOMAIN}", f"{person['name']}@{DOMAIN}", f"ignored={person['name']},{BASE}"]:
+        assert ldap('ldapwhoami', dn=name, password=PASSWORD).strip() == f"u: {person['name']}@{DOMAIN}"
     ldap('ldapwhoami', dn=person['name'], password='', expected=49)
     ldap('ldapwhoami', dn=f"name={person['name']},dc=foreign", password=PASSWORD, expected=49)
     assert api.put('/api/v1/system/anonymous', data={'expires_at': '2020-01-01T00:00:00Z'}).status == 204

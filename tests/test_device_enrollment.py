@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import datetime as dt
 from uuid import uuid4
+import pytest
 from playwright.sync_api import expect
 from test_auth import enroll, login, otp, update
 from test_sync import sync, user, send, settings
@@ -107,6 +108,7 @@ def test_device_invitation_respects_source_authority(api,anonymous,sync):
     assert len(api.get('/api/v1/persons/'+id+'/credentials').json())==1
 
 
+@pytest.mark.only_browser("chromium")
 def test_device_qr_portal_and_real_passkey(api,anonymous,person,browser,base_url):
     account=enroll(api,anonymous,person);login(anonymous,account);login(anonymous,account,reauth=True)
     owner=browser.new_context(storage_state=anonymous.storage_state())

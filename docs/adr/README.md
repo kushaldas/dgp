@@ -43,3 +43,4 @@
 
 - [0039: Custom schema and attribute grants](0039-custom-schema-and-attribute-grants.md) - accepted.
 - [0040: Native FreeBSD host adapter](0040-native-freebsd-host-adapter.md) - accepted.
+- [0041: Browser acceptance](0041-browser-acceptance.rst) - accepted.

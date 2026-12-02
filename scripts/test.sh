@@ -4,7 +4,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 export COMPOSE_PROJECT_NAME=dgp-test
-export DGP_ORIGIN=https://app:8443
+export DGP_TEST_URL=https://app.test:8443
+export DGP_ORIGIN=$DGP_TEST_URL
 export DGP_OTEL_EXPORTER_OTLP_ENDPOINT=https://telemetry:4317
 export DGP_OTEL_EXPORTER_OTLP_CERTIFICATE=/run/dgp/ca.crt
 export DGP_OTEL_EXPORTER_OTLP_HEADERS=x-dgp-telemetry-test=encoded%20header

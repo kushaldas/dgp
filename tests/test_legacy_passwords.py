@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from test_auth import enroll, login, grant, builtin
 from test_cli import run_cli
 from test_groups import replace_members
-from test_ldap import ldap, Connection, BASE
+from test_ldap import ldap, Connection, BASE, DOMAIN
 from test_sync import sync, user, send, settings
 from test_unix import posix
 from test_services import owner, service
@@ -118,7 +118,7 @@ def test_legacy_password_ldap_upgrade_preserves_age_and_invalidates_changed_pass
         imported(api,person,encoded('ssha256',replacement))
         assert stored(db,person)[1]!=initial[1]
         assert connection.compare(dn,'name',person['name'])==49
-        assert ldap('ldapwhoami',dn=person['name'],password=replacement).strip()==f"u: {person['name']}@app"
+        assert ldap('ldapwhoami',dn=person['name'],password=replacement).strip()==f"u: {person['name']}@{DOMAIN}"
         strong='Iridescent-planet-copper-lantern-'+uuid4().hex
         assert api.put('/api/v1/entries/'+person['uuid']+'/unix-password',data={'password':strong}).status==204
         assert stored(db,person)[2] is None

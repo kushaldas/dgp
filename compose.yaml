@@ -33,7 +33,7 @@ x-native-test: &native-test
   init: true
   profiles: [test]
   environment:
-    DGP_TEST_URL: https://app:8443
+    DGP_TEST_URL: ${DGP_TEST_URL:-https://app:8443}
   volumes:
     - secrets:/run/dgp:ro
   depends_on:
@@ -81,6 +81,9 @@ services:
 
   app:
     <<: *application
+    networks:
+      default:
+        aliases: [app.test]
     ports:
       - "127.0.0.1:${DGP_PORT:-8443}:8443"
       - "127.0.0.1:${DGP_LDAP_PORT:-3636}:3636"
@@ -124,7 +127,7 @@ services:
       context: .
       dockerfile: tests/Dockerfile
     environment:
-      DGP_TEST_URL: https://app:8443
+      DGP_TEST_URL: ${DGP_TEST_URL:-https://app:8443}
       NODE_EXTRA_CA_CERTS: /run/dgp/ca.crt
     volumes:
       - secrets:/run/dgp:ro

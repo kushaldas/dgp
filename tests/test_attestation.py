@@ -2,8 +2,10 @@
 import base64
 import hashlib
 import json
+import os
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
+from urllib.parse import urlsplit
 
 import pytest
 from cryptography import x509
@@ -14,6 +16,9 @@ from cryptography.x509.oid import NameOID
 from test_auth import invitation, update, enroll, login
 from test_groups import create_group, replace_members
 from test_cli import run_cli
+
+ORIGIN = os.environ['DGP_TEST_URL']
+RP_ID = urlsplit(ORIGIN).hostname.encode()
 
 
 def b64(value):
@@ -58,19 +63,19 @@ class Authenticator:
     def trust(self, model=None):
         return {'cas': {b64(hashlib.sha256(self.root).digest()): {'ca':b64(self.root), 'aaguids':{str(model or self.model):{'en':'Container test model','localised':{}}},'blanket_allow':False}}}
 
-    def registration(self, options, *, uv=True, origin='https://app:8443'):
+    def registration(self, options, *, uv=True, origin=ORIGIN):
         client=json.dumps({'type':'webauthn.create','challenge':options['publicKey']['challenge'],'origin':origin}).encode()
         point=self.key.public_key().public_numbers()
         cose=cbor({1:2,3:-7,-1:1,-2:point.x.to_bytes(32,'big'),-3:point.y.to_bytes(32,'big')})
-        auth=hashlib.sha256(b'app').digest()+bytes([0x45 if uv else 0x41])+bytes(4)+self.model.bytes+len(self.id).to_bytes(2,'big')+self.id+cose
+        auth=hashlib.sha256(RP_ID).digest()+bytes([0x45 if uv else 0x41])+bytes(4)+self.model.bytes+len(self.id).to_bytes(2,'big')+self.id+cose
         signature=self.attest_key.sign(auth+hashlib.sha256(client).digest(),ec.ECDSA(hashes.SHA256()))
         attestation=cbor({'fmt':'packed','authData':auth,'attStmt':{'alg':-7,'sig':signature,'x5c':[self.leaf]}})
         return {'id':b64(self.id),'rawId':b64(self.id),'type':'public-key','response':{'attestationObject':b64(attestation),'clientDataJSON':b64(client),'transports':['usb']},'extensions':{}}
 
     def assertion(self, options):
         self.counter += 1
-        client=json.dumps({'type':'webauthn.get','challenge':options['publicKey']['challenge'],'origin':'https://app:8443'}).encode()
-        auth=hashlib.sha256(b'app').digest()+bytes([5])+self.counter.to_bytes(4,'big')
+        client=json.dumps({'type':'webauthn.get','challenge':options['publicKey']['challenge'],'origin':ORIGIN}).encode()
+        auth=hashlib.sha256(RP_ID).digest()+bytes([5])+self.counter.to_bytes(4,'big')
         signature=self.key.sign(auth+hashlib.sha256(client).digest(),ec.ECDSA(hashes.SHA256()))
         return {'id':b64(self.id),'rawId':b64(self.id),'type':'public-key','response':{'authenticatorData':b64(auth),'clientDataJSON':b64(client),'signature':b64(signature),'userHandle':None},'extensions':{}}
 
@@ -144,7 +149,7 @@ def test_attestation_rejects_bad_proofs_and_consumes_challenge(api,anonymous,per
     challenge=update(anonymous,token,'/passkey/start',data={'label':'Hardware'});assert challenge.status==200
     if bad_proof=='model': hardware.model=uuid4()
     if bad_proof=='ca': hardware=Authenticator()
-    proof=hardware.registration(challenge.json(),uv=bad_proof!='uv',origin='https://evil.example' if bad_proof=='origin' else 'https://app:8443')
+    proof=hardware.registration(challenge.json(),uv=bad_proof!='uv',origin='https://evil.example' if bad_proof=='origin' else ORIGIN)
     assert update(anonymous,token,'/passkey/finish',data=proof).status==401
     assert update(anonymous,token,'/passkey/finish',data=proof).status==400
     assert update(anonymous,token,method='get').json()['add']==[]
@@ -184,6 +189,7 @@ def test_attestation_management_authority_validation_cas_cli(api,anonymous,perso
     assert api.post('/api/v1/system/attestation',data={'name':'bad_'+uuid4().hex,'trust':hardware.trust() | {'cas':{b64(hashlib.sha256(hardware.root).digest()):item}}}).status==400
 
 
+@pytest.mark.only_browser("chromium")
 def test_attestation_policy_invalidates_ordinary_session_and_guides_browser(api,anonymous,person,page,base_url):
     from playwright.sync_api import expect
     devtools=page.context.new_cdp_session(page)

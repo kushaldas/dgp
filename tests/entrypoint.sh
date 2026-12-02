@@ -5,6 +5,16 @@ set -eu
 mkdir -p /root/.pki/nssdb
 certutil -N --empty-password -d sql:/root/.pki/nssdb
 certutil -A -d sql:/root/.pki/nssdb -n dgp-dev -t 'C,,' -i /run/dgp/ca.crt
+# WebKit uses system roots; Firefox imports this CA into each fresh profile.
+cp /run/dgp/ca.crt /usr/local/share/ca-certificates/dgp-dev.crt
+update-ca-certificates >/dev/null
+export PLAYWRIGHT_FIREFOX_POLICIES_JSON=/tmp/dgp-firefox-policies.json
+cat > "$PLAYWRIGHT_FIREFOX_POLICIES_JSON" <<'EOF'
+{"policies":{"Certificates":{"Install":["/run/dgp/ca.crt"]}}}
+EOF
+if [ "${DGP_UI_ONLY:-0}" = 1 ]; then
+    exec uv run --locked pytest --ui-only
+fi
 if [ "${DGP_TEST_HOME_MOUNT:-0}" = 1 ]; then
     exec uv run --locked pytest tests/test_unix_home_mount.py
 fi

@@ -3,8 +3,8 @@ name = "dgp-tests"
 version = "0.1.0"
 description = "Container-only Playwright acceptance tests for DGP"
 requires-python = ">=3.15"
-dependencies = ["pytest>=8", "pytest-playwright>=0.7", "psycopg[binary]>=3.2", "cryptography>=46", "aiosmtpd>=1.4"]
+dependencies = ["pytest>=8", "pytest-playwright>=0.7", "psycopg[binary]>=3.2", "cryptography>=46", "aiosmtpd>=1.4", "pillow>=12"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+addopts = "-q --browser chromium --browser firefox --browser webkit"

@@ -4,6 +4,9 @@ const $ = id => document.getElementById(id);
 let adminReturn = location.pathname === '/ui/admin';
 let oauthDeviceReturn = location.pathname === '/ui/device';
 let session = null, profile = null, editToken = null, dirty = false, loginStep = 'name', reauth = false;
+// The authorization request must establish its continuation before sign-in.
+// Otherwise a fast submit can incorrectly return a federated user to the portal.
+if (location.pathname === '/ui/oauth2') $('login-submit').disabled = true;
 const api = async (path, method = 'GET', body, editing = false) => {
   const headers = { 'Content-Type': 'application/json' };
   if (editing) headers['X-DGP-Credential-Update'] = editToken;
@@ -213,7 +216,7 @@ async function oauthRequest(path, body) {
 }
 async function processOAuth(result) {
   if (result.redirect_uri) { location.assign(result.redirect_uri); return; }
-  if (result.login_required) { oauthFlow=result.flow; show('signin'); inform('Sign in to continue to the application.'); return; }
+  if (result.login_required) { oauthFlow=result.flow; $('login-submit').disabled=false; show('signin'); inform('Sign in to continue to the application.'); return; }
   if (result.consent_required) {
     oauthFlow=null; consentFlow=result.flow; show('oauth-consent');
     $('oauth-application').textContent=result.application; $('oauth-scopes').replaceChildren(...result.scopes.map(scope => { const item=document.createElement('li'); item.textContent=scope; return item; }));

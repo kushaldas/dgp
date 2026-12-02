@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import subprocess
 from uuid import uuid4
+from urllib.parse import urlsplit
 import pytest
 from test_unix import host, PASSWORD
 from test_groups import replace_members
@@ -45,16 +46,17 @@ def test_unix_maps_real_nss_memberships_and_revocation(api,person,host,tmp_path)
     finally:path.write_text(original)
 
 
-def test_unix_maps_spn_lookup_password_offline_and_home_stability(api,person,host,tmp_path,monkeypatch):
+def test_unix_maps_spn_lookup_password_offline_and_home_stability(api,person,host,tmp_path,monkeypatch,base_url):
+    suffix = '@' + urlsplit(base_url).hostname
     provider,config,group=host
     files(provider,tmp_path,groups='labaccess:x:43003:\n')
     config.update(uid_attr_map='spn',gid_attr_map='spn')
-    provider.group_maps=[{'local':'labaccess','with':group['name']+'@app'}]
-    name=person['name']+'@app'
+    provider.group_maps=[{'local':'labaccess','with':group['name']+suffix}]
+    name=person['name']+suffix
     value=provider.lookup('accounts',name)
     assert value['name']==name and value['home'].endswith(person['uuid'])
-    assert any(g['name']==group['name']+'@app' for g in value['groups'])
-    assert provider.lookup('groups',group['name']+'@app')['members']==[name]
+    assert any(g['name']==group['name']+suffix for g in value['groups'])
+    assert provider.lookup('groups',group['name']+suffix)['members']==[name]
     assert provider.lookup('groups','labaccess')['members']==[name]
     assert provider.authenticate(name,PASSWORD)
     with pytest.raises(ApiError):provider.lookup('accounts',person['name']+'@other.example')
@@ -108,7 +110,7 @@ def test_unix_maps_direct_ssh_uses_same_origin_spn(api,person,base_url,tmp_path)
     config=tmp_path/'unixd.toml';config.write_text(f'uri="{base_url}"\nca_path="/run/dgp/ca.crt"\n')
     command=[sys.executable,'-c','from dgp_unix import authorized_keys_main; raise SystemExit(authorized_keys_main())','--config',str(config),'--direct']
     env=dict(os.environ,PYTHONPATH='/tests/client')
-    result=subprocess.run(command+[person['name']+'@app'],env=env,capture_output=True,text=True,timeout=10)
+    result=subprocess.run(command+[person['name']+'@'+urlsplit(base_url).hostname],env=env,capture_output=True,text=True,timeout=10)
     assert result.returncode==0 and result.stdout.strip()==key,result.stderr
     result=subprocess.run(command+[person['name']+'@other.example'],env=env,capture_output=True,text=True,timeout=10)
     assert result.returncode==1 and not result.stdout

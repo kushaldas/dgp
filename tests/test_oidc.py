@@ -30,8 +30,8 @@ def unb64(value):
     return base64.urlsafe_b64decode(value + '=' * (-len(value) % 4))
 
 
-def create_client(api, group, public=False):
-    name = 'oidc_' + uuid4().hex
+def create_client(api, group, public=False, *, name=None):
+    name = name or 'oidc_' + uuid4().hex
     response = api.post('/api/v1/system/oauth2', data={'name': name, 'config': {
         'display_name': 'Test application', 'landing_url': 'https://rp.example.test/',
         'public': public, 'redirect_uris': ['https://rp.example.test/callback'],

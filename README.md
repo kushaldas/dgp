@@ -102,13 +102,24 @@ sh scripts/test.sh
 
 This uses an isolated `dgp-test` Compose project on port 18443. It runs formatting,
 Clippy with warnings denied, Rust tests, and rustdoc checks; builds the application
-and Python 3.15/uv/Chromium test images; tests against PostgreSQL 18; restarts the
+and Python 3.15/uv/Playwright test images; tests against PostgreSQL 18; restarts the
 application and checks persistence and declarative SIGHUP reloads; tests real
 OTLP export over HTTPS and separate denial logs; then checks collector and
 database outages and recovery.
 Its exit trap removes test containers and
 test data/secrets, retaining compilation caches. Do not run two copies at once.
 Override `DGP_TEST_PORT` if needed. No test disables HTTPS verification.
+
+Run the browser workflows, accessibility scans and visual comparisons separately:
+
+```sh
+sh scripts/test-ui.sh
+```
+
+This uses Chromium, Firefox and WebKit in an isolated `dgp-ui-test` project.
+Virtual passkey tests require Chromium. Screenshot differences are retained in
+`test-results/ui/visual/`; see [the testing guide](docs/development/testing.rst)
+for coverage, focused selection and explicit baseline updates.
 
 Native FreeBSD NSS/OpenPAM and rc.d acceptance runs in a QEMU/KVM guest inside
 a separate Docker runner:

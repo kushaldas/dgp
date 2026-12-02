@@ -3,9 +3,10 @@ import datetime
 import ipaddress
 import json
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
-def test_dedicated_authentication_audit_stream():
+def test_dedicated_authentication_audit_stream(base_url):
     root = Path('/data/migrations.d')
     state = json.loads((root / 'monitoring-state').read_text())
     output = (root / 'auth-audit.jsonl').read_text()
@@ -20,7 +21,7 @@ def test_dedicated_authentication_audit_stream():
     own = [event for event in events if event['account_uuid'] == state['uuid']]
     assert {event['protocol'] for event in own} == {'HTTPS','LDAPS'}
     for event in own:
-        assert event['spn'] == state['name'] + '@app'
+        assert event['spn'] == state['name'] + '@' + urlsplit(base_url).hostname
         assert event['source'] and not event['source'].startswith('203.0.113.99:')
         ipaddress.ip_address(event['source'].rsplit(':',1)[0].strip('[]'))
         assert datetime.datetime.fromisoformat(event['timestamp']).tzinfo is not None

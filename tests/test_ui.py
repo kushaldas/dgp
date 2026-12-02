@@ -1,4 +1,4 @@
-"""Real Chromium smoke tests with a trusted development CA and no TLS bypass."""
+"""Real browser smoke tests with a trusted development CA and no TLS bypass."""
 
 from playwright.sync_api import expect
 

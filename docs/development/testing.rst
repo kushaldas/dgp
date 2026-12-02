@@ -22,7 +22,7 @@ The sequence covers:
 
 1. Upstream source-fingerprint check, rustfmt, Clippy with warnings denied, Rust
    tests and rustdoc with warnings denied.
-2. Application release image, followed by Python 3.15/uv/Chromium acceptance
+2. Application release image, followed by Python 3.15/uv/Playwright acceptance
    images that copy its exact ``dgp-oidc-test`` binary.
 3. API, browser, PostgreSQL and real protocol integration tests.
 4. A separate disposable mount-capable home-test client.
@@ -66,6 +66,69 @@ Do not omit database or protocol verification for a feature that depends on them
 
 Coverage boundaries
 -------------------
+
+Browser workflows and presentation
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Run all browser scenarios without the native protocol and outage phases::
+
+    sh scripts/test-ui.sh
+
+This creates and removes the isolated ``dgp-ui-test`` database and secrets.
+The disposable Linux/browser harnesses use ``https://app.test:8443`` inside
+Docker, with a matching certificate and network alias. A qualified test hostname
+allows all three engines to import real session cookies consistently.
+It uses the same port overrides as the full harness. All browser tests run in
+Chromium, Firefox and WebKit by default, both here and in ``scripts/test.sh``.
+The three virtual WebAuthn authenticator scenarios use Chromium's DevTools API;
+they are explicitly skipped in Firefox and WebKit. Real hardware/browser
+authenticator interoperability still requires manual testing.
+
+``--ui-only`` selects tests with a browser/page fixture, including indirectly
+requested fixtures, so newly added browser tests join the focused harness
+automatically. To narrow a run::
+
+    DGP_UI_PYTEST_ADDOPTS='-k test_sessions_revoke_other_then_current' sh scripts/test-ui.sh
+
+The browser suite covers profile permissions, saves and revision conflicts;
+remote/current session revocation; initial password/TOTP enrollment, login and
+step-up; recovery-code changes; application launching and live membership
+withdrawal; credentials, SSH/machine passwords, application passwords and
+network secrets; admin CRUD; identity verification; signup/recovery; and OAuth
+consent, device authorization and federation. Setup may use authenticated APIs;
+the behavior under test uses browser controls and checks persisted outcomes.
+A delayed-authorization regression checks that sign-in stays disabled until the
+OAuth continuation is ready, including keyboard submission.
+
+``tests/test_ui_presentation.py`` checks public forms, account views, credential
+editing, admin create forms and OAuth screens at 320px and 1280px widths. It runs
+the pinned local axe-core WCAG A/AA rules through WCAG 2.2, checks horizontal
+overflow/control bounds, and exercises keyboard focus, form validation and
+navigation. Automated checks supplement manual screen-reader and usability
+review; they do not establish complete WCAG conformance.
+
+Visual regression baselines live in ``tests/snapshots/<browser>/``. The tests
+compare actual rendered PNGs and fail on missing baselines, changed dimensions,
+or more than 0.1% changed pixels beyond a small antialiasing tolerance. Baselines
+are specific to the locked Playwright browsers and container fonts. Only
+synthetic, secret-free screens are captured. Fixture names are stable; device
+codes are checked against the real response, normalized only during capture,
+and masked. Session timestamps are hidden during capture using CSSOM, preserving
+the application's CSP. Hardware-model availability is explicitly provisioned so
+focused and integrated runs render the same controls.
+Authentication workflows do not record traces, videos or
+screenshots. Failure comparisons are retained in ``test-results/ui/visual/`` by
+the focused harness. Review expected/actual/diff images before updating::
+
+    DGP_UPDATE_SNAPSHOTS=1 DGP_UI_PYTEST_ADDOPTS='-k test_ui_presentation' sh scripts/test-ui.sh
+
+Inspect changed PNGs, then rerun without ``DGP_UPDATE_SNAPSHOTS`` to verify the
+comparison. Do not use baseline regeneration to resolve unexplained failures.
+Chromium trusts the test CA through NSS, Firefox through its certificate-install
+policy, and WebKit through the system trust store. HTTPS verification stays on.
+
+Native integration
+~~~~~~~~~~~~~~~~~~
 
 Native Linux containers exercise real NSS/PAM libraries, local-account fallback,
 revocation, offline behavior and collisions. They do not boot systemd. The suite

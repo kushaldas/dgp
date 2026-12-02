@@ -255,6 +255,7 @@ def test_secure_cookies_and_cross_origin_rejection(api, anonymous, enrolled, bas
     assert anonymous.get('/api/v1/auth/session').status == 200
 
 
+@pytest.mark.only_browser("chromium")
 def test_passkey_portal_enrollment_login_stepup_and_revocation(api, anonymous, person, page, base_url, db):
     """A real Chromium virtual authenticator signs WebAuthn challenges end to end."""
     devtools = page.context.new_cdp_session(page)

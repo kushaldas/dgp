@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import threading
 from uuid import uuid4
+from urllib.parse import urlsplit
 import pytest
 from dgp_client import ApiError
 from dgp_unix import Server, Handler, request_socket
@@ -110,7 +111,7 @@ def test_unix_home_session_requires_tasks_daemon(person, host):
     with pytest.raises(OSError): provider.dispatch({'command':'open-session','name':person['name']}, 0)
 
 
-def test_unix_home_none_alias_spn_and_no_skeleton(person, home_tasks):
+def test_unix_home_none_alias_spn_and_no_skeleton(person, home_tasks, base_url):
     provider, config, _, homes = home_tasks
     config.update(home_alias='none', use_etc_skel=False)
     account = provider.lookup('accounts', person['name'])
@@ -118,7 +119,7 @@ def test_unix_home_none_alias_spn_and_no_skeleton(person, home_tasks):
     assert list(Path(account['home']).iterdir()) == []
     config['home_alias'] = 'spn'
     account = provider.lookup('accounts', person['name'])
-    assert account['home'].endswith(person['name']+'@app') and homes.prepare(account)
+    assert account['home'].endswith(person['name']+'@'+urlsplit(base_url).hostname) and homes.prepare(account)
     assert Path(account['home']).is_symlink()
 
 

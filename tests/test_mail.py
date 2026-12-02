@@ -182,7 +182,9 @@ def test_real_smtps_sender_acknowledges_delivery(api, person, sender_client, bas
         assert not sender.once()
         # A certificate validation failure schedules retry; there is no plaintext fallback.
         failed_id = api.post('/api/v1/system/message-queue/test', data={'person': person['uuid']}).json()['message_id']
-        sender.context = ssl.create_default_context()
+        # WebKit's test CA is installed in system trust. Use an isolated empty
+        # trust store for this negative TLS case; verification remains required.
+        sender.context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         assert sender.once()
         row = db.execute('SELECT sent_at,lease_hash,send_after>now() FROM message_queue WHERE id=%s', (failed_id,)).fetchone()
         assert row == (None, None, True)

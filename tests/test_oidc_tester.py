@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import os
 import selectors
 import ssl
 import subprocess
@@ -45,9 +46,9 @@ def configuration(tmp_path, issuer=ISSUER, client_id='tester', secret=None, **ex
 
 
 @contextmanager
-def running(path):
+def running(path, *, env=None):
     process = subprocess.Popen([BINARY, '--config', str(path)], stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, text=True)
+                               stderr=subprocess.PIPE, text=True, env=env)
     try:
         yield process
     finally:
@@ -304,7 +305,12 @@ def test_oidc_tester_local_config_and_timeout(provider, tmp_path):
         assert 'secret files' in result(process, False)
     path = configuration(tmp_path, secret=SECRET)
     path.write_text(path.read_text().replace('ca_path = "/run/dgp/ca.crt"\n', ''))
-    with running(path) as process:
+    # The browser runner trusts the disposable CA globally. Give this negative
+    # subprocess an unrelated trust anchor and an empty certificate directory.
+    empty_roots = tmp_path / 'empty-roots'
+    empty_roots.mkdir()
+    untrusted = dict(os.environ, SSL_CERT_FILE='/run/dgp/db.crt', SSL_CERT_DIR=str(empty_roots))
+    with running(path, env=untrusted) as process:
         assert 'provider discovery failed' in result(process, False)
     path = configuration(tmp_path, secret=SECRET)
     path.write_text(path.read_text().replace('timeout_seconds = 30', 'timeout_seconds = 5'))

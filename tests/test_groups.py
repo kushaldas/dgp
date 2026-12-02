@@ -22,7 +22,14 @@ def replace_members(api, group, members):
 
 def test_builtin_groups_and_automatic_members(api, person):
     """Automatic membership is live and cannot be changed through manual writes."""
-    groups = api.get("/api/v1/groups", params={"limit": 100}).json()["items"]
+    groups, after = [], None
+    while True:
+        params = {"limit": 100, **({"after": after} if after else {})}
+        result = api.get("/api/v1/groups", params=params).json()
+        groups.extend(result["items"])
+        after = result["next"]
+        if not after:
+            break
     names = {group["name"]: group for group in groups}
     assert {"idm_admins", "system_admins", "idm_high_privilege", "idm_all_persons"} <= names.keys()
     assert all(group["description"] for group in groups if group["builtin"])

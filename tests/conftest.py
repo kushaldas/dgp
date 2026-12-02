@@ -12,6 +12,18 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "client"))
 
 
+def pytest_addoption(parser):
+    parser.addoption("--ui-only", action="store_true", help="Run all tests using a browser or page fixture")
+
+
+def pytest_collection_modifyitems(config, items):
+    if config.getoption("--ui-only"):
+        selected = [item for item in items if "browser" in item.fixturenames or "page" in item.fixturenames]
+        deselected = [item for item in items if item not in selected]
+        config.hook.pytest_deselected(items=deselected)
+        items[:] = selected
+
+
 @pytest.fixture(scope="session")
 def migration_count():
     """Every checked-in schema migration must be registered and applied."""
