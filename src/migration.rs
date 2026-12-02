@@ -33,6 +33,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261201_000022_oauth_device::Migration),
             Box::new(m20261201_000023_inbound_federation::Migration),
             Box::new(m20261201_000024_custom_extensions::Migration),
+            Box::new(m20261202_000025_authentication_rate::Migration),
         ]
     }
 }
@@ -696,6 +697,33 @@ mod m20261201_000024_custom_extensions {
         async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
             Err(DbErr::Custom(
                 "custom schema migrations are irreversible".into(),
+            ))
+        }
+    }
+}
+
+/// Replica-shared authentication admission without retaining peer or account names.
+mod m20261202_000025_authentication_rate {
+    use super::*;
+    /// Register fixed-window authentication attempt buckets.
+    pub struct Migration;
+    impl MigrationName for Migration {
+        fn name(&self) -> &str {
+            "m20261202_000025_authentication_rate"
+        }
+    }
+    #[async_trait::async_trait]
+    impl MigrationTrait for Migration {
+        async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+            manager
+                .get_connection()
+                .execute_unprepared(include_str!("../migrations/0025_authentication_rate.sql"))
+                .await?;
+            Ok(())
+        }
+        async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+            Err(DbErr::Custom(
+                "authentication rate migrations are irreversible".into(),
             ))
         }
     }

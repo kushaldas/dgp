@@ -5,6 +5,7 @@
 
 pub mod api;
 pub mod auth;
+pub(crate) mod auth_rate;
 pub mod config;
 pub mod domain;
 pub mod entity;

@@ -29,8 +29,10 @@ removal as an account-locking mechanism; expire the account instead.
 Soft locks and sessions
 -----------------------
 
-Failed authentication imposes credential-local delays, increasing after repeated
-failures. A support operator can clear permitted targets through
+Failed authentication imposes a fixed two-second credential-local delay. Durable
+global, peer and peer/account buckets limit repeated ceremonies for one minute
+across HTTP and LDAP without creating a renewable victim-account lock. A support
+operator can clear the short delay and diagnostic failure count through
 ``POST /api/v1/persons/{uuid}/softlock-reset``. The operation includes separate
 Unix soft locks and does not change passwords or bypass policy.
 

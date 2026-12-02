@@ -16,6 +16,11 @@ All modification operations are refused regardless of caller privilege. Unsuppor
 critical controls are rejected; unknown noncritical controls can be ignored.
 Connection count, TLS handshake time, idle time, BER bytes/depth, search duration,
 filter evaluations, results, requested attributes and group fanout are bounded.
+The 64-connection global ceiling is partitioned by a maximum of eight active
+connections per source address. A client must send its first LDAP message within
+five seconds; anonymous connections then have a 30-second idle deadline while
+successfully bound connections retain 120 seconds. Peer counters contain active
+connections only and are removed on every disconnect or timeout path.
 
 ## Identity and authorization
 
@@ -39,7 +44,9 @@ that projection, including private mail/legal-name attributes. A repeatable-read
 transaction covers proof validation, attributes and memberships, preventing an
 operation from mixing authorization from one graph snapshot with data from another.
 Credential mutations and bind verification share the existing graph write lock.
-Failed Unix/primary password proofs persist their own soft locks before returning.
+Password binds also share the replica-wide global, peer and peer/account admission
+buckets used by HTTP authentication. Failed Unix/primary password proofs persist
+only a fixed two-second soft lock before returning.
 
 ## Application credentials
 

@@ -1625,7 +1625,7 @@
             "description": "Directory unavailable"
           },
           "429": {
-            "description": "External login limit reached; wait Retry-After seconds"
+            "description": "Authentication limit reached; wait Retry-After seconds"
           }
         },
         "tags": [
@@ -5547,6 +5547,9 @@
           },
           "409": {
             "description": "Conflicting name or stale revision"
+          },
+          "429": {
+            "description": "Authentication limit reached; wait Retry-After seconds"
           },
           "503": {
             "description": "Directory unavailable"

@@ -432,13 +432,13 @@ class Handler(socketserver.StreamRequestHandler):
     """One bounded request per connection; errors never include submitted secrets."""
 
     def handle(self):
-        self.connection.settimeout(10)
+        uid = self.server.request_uid(self.request)
+        self.connection.settimeout(2)
         try:
             data = self.rfile.readline(MAX_MESSAGE + 1)
             if len(data) > MAX_MESSAGE or not data.endswith(b'\n'):
                 raise ApiError('Request too large.', 400)
             request = json.loads(data)
-            uid = peer_uid(self.connection)
             response = {'result': self.server.provider.dispatch(request, uid)}
         except ApiError as error:
             response = {'error': str(error), 'status': error.status}
@@ -451,20 +451,76 @@ class Handler(socketserver.StreamRequestHandler):
 
 
 class Server(socketserver.ThreadingUnixStreamServer):
-    """Concurrent lookup service; the credential verifier has its own serialization."""
+    """Partition bounded workers by kernel-authenticated local identity."""
     daemon_threads = True
     request_queue_size = 64
-    slots = threading.BoundedSemaphore(64)
+
+    def __init__(self, *args, **kwargs):
+        self.slots = threading.BoundedSemaphore(64)
+        self.unprivileged_slots = threading.BoundedSemaphore(56)
+        self.admission_lock = threading.Lock()
+        self.uid_slots = {}
+        self.request_uids = {}
+        super().__init__(*args, **kwargs)
+
+    def acquire_uid(self, uid):
+        """Reserve global capacity, per-UID capacity and eight root-only slots."""
+        if not self.slots.acquire(blocking=False):
+            return False
+        if uid == 0:
+            return True
+        if not self.unprivileged_slots.acquire(blocking=False):
+            self.slots.release()
+            return False
+        with self.admission_lock:
+            active = self.uid_slots.get(uid, 0)
+            if active >= 8:
+                self.unprivileged_slots.release()
+                self.slots.release()
+                return False
+            self.uid_slots[uid] = active + 1
+        return True
+
+    def release_uid(self, uid):
+        """Release one successful admission on every worker exit path."""
+        if uid != 0:
+            with self.admission_lock:
+                active = self.uid_slots[uid] - 1
+                if active:
+                    self.uid_slots[uid] = active
+                else:
+                    del self.uid_slots[uid]
+            self.unprivileged_slots.release()
+        self.slots.release()
+
+    def request_uid(self, request):
+        """Return the immutable peer identity captured before worker creation."""
+        with self.admission_lock:
+            return self.request_uids[id(request)]
+
+    def release_request(self, request):
+        """Release a request once, including thread-start and handler failures."""
+        with self.admission_lock:
+            uid = self.request_uids.pop(id(request), None)
+        if uid is not None:
+            self.release_uid(uid)
 
     def process_request(self, request, address):
-        """Keep local socket clients from creating unbounded worker threads."""
-        if not self.slots.acquire(blocking=False):
+        """Authenticate and partition a local peer before starting its worker."""
+        try:
+            uid = peer_uid(request)
+        except Exception:
             request.close()
             return
+        if not self.acquire_uid(uid):
+            request.close()
+            return
+        with self.admission_lock:
+            self.request_uids[id(request)] = uid
         try:
             super().process_request(request, address)
         except Exception:
-            self.slots.release()
+            self.release_request(request)
             raise
 
     def process_request_thread(self, request, address):
@@ -472,7 +528,7 @@ class Server(socketserver.ThreadingUnixStreamServer):
         try:
             super().process_request_thread(request, address)
         finally:
-            self.slots.release()
+            self.release_request(request)
 
 
 def main():

@@ -3,6 +3,7 @@
 use crate::{
     api::AppState,
     auth::Operator,
+    auth_rate,
     credentials::{self, Mfa},
     error::ApiError,
     groups, security, sql,
@@ -93,6 +94,17 @@ async fn start(
     let person: Uuid = row.try_get("", "id")?;
     crate::observability::mark(&request, &tx, &state.origin, person).await;
     credentials::live_person(&tx, person).await?;
+    if !auth_rate::admit(
+        &tx,
+        &state,
+        request.peer_addr().map(|addr| addr.ip()),
+        person,
+    )
+    .await?
+    {
+        tx.commit().await?;
+        return Err(ApiError::RateLimited);
+    }
     let mut credential = input.credential;
     let reauth = if input.reauth {
         let access = actor.ok_or(ApiError::Unauthorized)?.access(&tx).await?;
@@ -245,9 +257,9 @@ async fn challenge(
     })
 }
 
-/// Persist escalating credential-local delays, and consume the failed attempt.
+/// Persist a short credential-local delay, and consume the failed attempt.
 async fn fail(tx: DatabaseTransaction, attempt: Challenge) -> Result<HttpResponse, ApiError> {
-    sql::exec(&tx, "UPDATE credential SET failures=CASE WHEN locked_until<now()-interval '24 hours' THEN 1 ELSE LEAST(failures+1,20) END,locked_until=now()+make_interval(secs=>CASE WHEN failures>=9 THEN 86400 ELSE power(2,failures)::integer END) WHERE id=$1", vec![attempt.credential.into()]).await?;
+    sql::exec(&tx, "UPDATE credential SET failures=LEAST(failures+1,20),locked_until=now()+interval '2 seconds' WHERE id=$1", vec![attempt.credential.into()]).await?;
     sql::exec(
         &tx,
         "DELETE FROM auth_challenge WHERE token_hash=$1",

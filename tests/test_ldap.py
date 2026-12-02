@@ -143,7 +143,8 @@ def test_ldap_unix_password_revocation_and_softlock(api, person, machine_passwor
         assert api.put(f"/api/v1/entries/{person['uuid']}/unix-password", data={'password': PASSWORD}).status == 204
         assert connection.bind(person['name'], 'wrong') == 49
         assert connection.bind(person['name'], PASSWORD) == 49
-        assert db.execute('SELECT failures FROM unix_password WHERE entry_id=%s', (person['uuid'],)).fetchone()[0] == 1
+        failures, delay = db.execute("SELECT failures,locked_until-now()<=interval '2 seconds' FROM unix_password WHERE entry_id=%s", (person['uuid'],)).fetchone()
+        assert failures == 1 and delay
         assert api.post(f"/api/v1/persons/{person['uuid']}/softlock-reset").status == 204
         assert connection.bind(person['name'], PASSWORD) == 0
     finally: connection.close()

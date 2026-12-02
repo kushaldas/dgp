@@ -109,6 +109,13 @@ Offline password proofs use scrypt, not stored plaintext. The cache directory is
 mode 0700 and software key mode 0600. Root peer verification protects password and
 account socket operations; public NSS/SSH lookup uses the local read socket.
 
+The public socket captures kernel peer credentials before reading request data.
+Each non-root UID may use at most eight workers, all non-root callers share 56 of
+the 64 global workers, and eight slots remain available to root PAM/session work.
+An incomplete newline-delimited request is discarded after two seconds. These
+admission limits do not change which lookup commands are public or which password
+and session commands require UID 0.
+
 The default refresh is 300 seconds and maximum offline proof age is 86400 seconds.
 The configured ceiling may be at most seven days, or zero to disable offline login.
 A successful offline login never extends its original online proof deadline.

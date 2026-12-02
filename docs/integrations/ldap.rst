@@ -61,11 +61,14 @@ redacted. Supported filters include Boolean, equality, substring, presence and
 ordering operations. Approximate/unsupported extensible rules evaluate as
 undefined instead of guessing semantics.
 
-Bounds include 32 KiB request BER, depth 24, 64 concurrent TLS clients, 120-second
-idle timeouts, ten-second searches, 4 MiB projected results and a hard ceiling of
-8192 filter evaluations. Account policy may lower limits. Requested attributes
-are configurable from 1 to 256, default 64. Oversized group membership fails
-explicitly instead of returning a silently incomplete authorization list.
+Bounds include 32 KiB request BER, depth 24 and 64 concurrent TLS clients, with at
+most eight live connections from one source address. The first LDAP message must
+arrive within five seconds. Anonymous connections have a 30-second idle timeout;
+successfully bound connections retain the 120-second timeout. Searches have ten
+seconds, projected results 4 MiB and filter evaluation a hard ceiling of 8192.
+Account policy may lower limits. Requested attributes are configurable from 1 to
+256, default 64. Oversized group membership fails explicitly instead of returning
+a silently incomplete authorization list.
 
 Application-scoped passwords
 ----------------------------

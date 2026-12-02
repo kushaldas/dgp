@@ -13,7 +13,12 @@ account name, group claim or credential class into authority.
 Use WebAuthn-rs for user-verified passkeys, Argon2id for passwords, and totp-rs for
 RFC 6238 verification. Password authentication is a two-step server-held exchange:
 consume a fresh TOTP step or a single-use recovery code, then check the password.
-Failed attempts consume the challenge and persist credential-local soft locks.
+Failed attempts consume the challenge and impose only a fixed two-second
+credential-local delay. A replica-shared PostgreSQL limiter independently bounds
+one-minute global, peer and peer-plus-account attempt buckets across browser login,
+Unix-password authentication and LDAP password bind. Bucket identifiers are keyed
+digests; raw network addresses and account names are not retained. This keeps a
+caller from escalating a named victim credential into a renewable long-term lock.
 Password strength uses zxcvbn with account-specific inputs and a mandatory length
 floor. Expensive hashing runs on blocking workers with fixed Argon2id parameters.
 

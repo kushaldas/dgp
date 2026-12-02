@@ -160,8 +160,10 @@ Credential management:
    remaining credential must satisfy the current account policy.
 
 `GET /persons/{uuid}/credentials` returns safe enrolled metadata.
-`POST /persons/{uuid}/softlock-reset` clears credential-local delays for an authorized
-support operator. Helpers cannot reset high-privilege accounts.
+`POST /persons/{uuid}/softlock-reset` clears the fixed two-second credential-local
+delay and diagnostic failure count for an authorized support operator. Helpers
+cannot reset high-privilege accounts. Authentication admission limits return HTTP
+429 with `Retry-After: 60` and are keyed by global, peer and peer/account buckets.
 
 `POST /bootstrap/complete` permanently disables the bootstrap bearer through the API,
 after named people/platform administrators have enrolled. Retain working named

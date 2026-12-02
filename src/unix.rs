@@ -7,6 +7,7 @@
 use crate::{
     api::AppState,
     auth::{Access, Operator},
+    auth_rate,
     error::ApiError,
     groups, security, services, sql, system,
 };
@@ -545,12 +546,16 @@ async fn authenticate(
     let row=sql::one(&tx,"SELECT p.* FROM unix_password p JOIN dgp_live_account a ON a.id=p.entry_id WHERE (a.name=$1 OR a.id::text=$1) AND (a.valid_from IS NULL OR a.valid_from<=now()) AND (a.expires_at IS NULL OR a.expires_at>now()) AND (p.locked_until IS NULL OR p.locked_until<=now())",vec![input.name.clone().into()]).await?.ok_or(ApiError::Unauthorized)?;
     let id: Uuid = row.try_get("", "entry_id")?;
     crate::observability::mark(&request, &tx, &state.origin, id).await;
+    if !auth_rate::admit(&tx, &state, request.peer_addr().map(|addr| addr.ip()), id).await? {
+        tx.commit().await?;
+        return Err(ApiError::RateLimited);
+    }
     let hash = state.secrets.open(
         &format!("unix-password:{id}"),
         &row.try_get::<String>("", "material")?,
     )?;
     if !verify_and_upgrade(&tx, &state, id, input.password.clone(), hash).await? {
-        sql::exec(&tx,"UPDATE unix_password SET failures=CASE WHEN last_failure<now()-interval '24 hours' THEN 1 ELSE failures+1 END,locked_until=now()+make_interval(secs=>CASE WHEN failures>=9 THEN 86400 ELSE power(2,LEAST(failures+1,9))::integer END),last_failure=now() WHERE entry_id=$1",vec![id.into()]).await?;
+        sql::exec(&tx,"UPDATE unix_password SET failures=LEAST(failures+1,20),locked_until=now()+interval '2 seconds',last_failure=now() WHERE entry_id=$1",vec![id.into()]).await?;
         tx.commit().await?;
         return Err(ApiError::Unauthorized);
     }

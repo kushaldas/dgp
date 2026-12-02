@@ -10,8 +10,9 @@ Sign in and enable changes
 
 Enter your account name and choose an enrolled credential if prompted. Passkeys
 use the browser's authenticator ceremony. Password/authenticator login asks for a
-TOTP or recovery code first, then the password. A failed proof can temporarily
-soft-lock that credential; repeated failures increase the delay.
+TOTP or recovery code first, then the password. A failed proof imposes a short
+two-second credential delay. Repeated ceremonies from the same network peer and
+account are limited for one minute without extending the victim credential's delay.
 
 After login the session is read-only. Use **Enable changes** before saving profile
 or credential changes. DGP requires the same credential used for this session.

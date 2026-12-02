@@ -194,7 +194,8 @@ def test_recovery_replay_softlock_and_same_credential(api, anonymous, enrolled, 
     assert response.status == 403
     assert anonymous.post('/api/v1/auth/start', data={'name': enrolled['person']['name']}).status == 200
     assert anonymous.post('/api/v1/auth/totp', data={'code': used}).status == 401
-    assert db.execute('SELECT failures FROM credential WHERE id=%s', (enrolled['credential'],)).fetchone()[0] == 1
+    failures, delay = db.execute("SELECT failures,locked_until-now()<=interval '2 seconds' FROM credential WHERE id=%s", (enrolled['credential'],)).fetchone()
+    assert failures == 1 and delay
     assert anonymous.post('/api/v1/auth/start', data={'name': enrolled['person']['name']}).status == 401
     assert api.post(f"/api/v1/persons/{enrolled['person']['uuid']}/softlock-reset").status == 204
     # A neighboring accepted TOTP window cannot be reused, even in a new challenge.
@@ -202,6 +203,17 @@ def test_recovery_replay_softlock_and_same_credential(api, anonymous, enrolled, 
     login(anonymous, enrolled, code=fresh)
     assert anonymous.post('/api/v1/auth/start', data={'name': enrolled['person']['name']}).status == 200
     assert anonymous.post('/api/v1/auth/totp', data={'code': fresh}).status == 401
+
+
+def test_authentication_rate_limit_is_peer_account_scoped(api, anonymous, enrolled, db):
+    db.execute('DELETE FROM authentication_attempt')
+    request = {'name': enrolled['person']['name'], 'credential': enrolled['credential']}
+    for _ in range(20):
+        assert anonymous.post('/api/v1/auth/start', data=request).status == 200
+    limited = anonymous.post('/api/v1/auth/start', data=request)
+    assert limited.status == 429 and limited.headers['retry-after'] == '60'
+    buckets = db.execute("SELECT split_part(bucket, ':', 1),attempts FROM authentication_attempt ORDER BY 1").fetchall()
+    assert buckets == [('global', 21), ('peer', 21), ('peer-account', 21)]
 
 
 def test_session_policy_expiry_and_credential_removal(api, anonymous, enrolled, db):

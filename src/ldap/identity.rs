@@ -2,6 +2,7 @@
 use crate::{
     api::AppState,
     auth::{Access, Operator},
+    auth_rate,
     credentials::Mfa,
     error::ApiError,
     groups,
@@ -11,6 +12,7 @@ use crate::{
 use chrono::{DateTime, Utc};
 use ldap3_proto::proto::{LdapBindCred, LdapBindRequest};
 use sea_orm::{ConnectionTrait, TransactionTrait};
+use std::net::IpAddr;
 use uuid::Uuid;
 
 /// Connections retain references and generation digests, never submitted passwords.
@@ -85,6 +87,7 @@ pub(super) async fn bind(
     state: &AppState,
     base: &str,
     bind: LdapBindRequest,
+    peer: IpAddr,
 ) -> Result<Identity, ApiError> {
     let LdapBindCred::Simple(password) = bind.cred else {
         return Err(ApiError::Unauthorized);
@@ -116,6 +119,10 @@ pub(super) async fn bind(
     passwords_allowed(&tx).await?;
     let row=sql::one(&tx,"SELECT id FROM person WHERE (name=$1 OR id::text=$1) AND deleted_at IS NULL AND (valid_from IS NULL OR valid_from<=now()) AND (expires_at IS NULL OR expires_at>now())",vec![name.into()]).await?.ok_or(ApiError::Unauthorized)?;
     let person: Uuid = row.try_get("", "id")?;
+    if !auth_rate::admit(&tx, state, Some(peer), person).await? {
+        tx.commit().await?;
+        return Err(ApiError::RateLimited);
+    }
     let proof = if let Some(app) = application {
         let row=sql::one(&tx,"SELECT p.id FROM application_password p JOIN password_application a ON a.id=p.application_id JOIN dgp_memberof($1) m ON m.id=a.allow_group WHERE p.person_id=$1 AND p.password_hash=$2 AND p.revoked_at IS NULL AND a.name=$3 AND a.deleted_at IS NULL",vec![person.into(),security::token_hash(&password).into(),app.to_ascii_lowercase().into()]).await?.ok_or(ApiError::Unauthorized)?;
         Proof::Application(row.try_get("", "id")?)
@@ -146,7 +153,7 @@ pub(super) async fn bind(
                 &row.try_get::<String>("", "material")?,
             )?;
             if !crate::unix::verify_and_upgrade(&tx, state, person, password, hash).await? {
-                sql::exec(&tx,"UPDATE unix_password SET failures=CASE WHEN last_failure<now()-interval '24 hours' THEN 1 ELSE LEAST(failures+1,20) END,locked_until=now()+make_interval(secs=>CASE WHEN failures>=9 THEN 86400 ELSE power(2,LEAST(failures+1,9))::integer END),last_failure=now() WHERE entry_id=$1",vec![person.into()]).await?;
+                sql::exec(&tx,"UPDATE unix_password SET failures=LEAST(failures+1,20),locked_until=now()+interval '2 seconds',last_failure=now() WHERE entry_id=$1",vec![person.into()]).await?;
                 tx.commit().await?;
                 return Err(ApiError::Unauthorized);
             }
@@ -182,7 +189,7 @@ pub(super) async fn bind(
                 security::verify_password(password, mfa.password).await?
             };
             if !valid {
-                sql::exec(&tx,"UPDATE credential SET failures=LEAST(failures+1,20),locked_until=now()+make_interval(secs=>CASE WHEN failures>=9 THEN 86400 ELSE power(2,failures)::integer END) WHERE id=$1",vec![id.into()]).await?;
+                sql::exec(&tx,"UPDATE credential SET failures=LEAST(failures+1,20),locked_until=now()+interval '2 seconds' WHERE id=$1",vec![id.into()]).await?;
                 tx.commit().await?;
                 return Err(ApiError::Unauthorized);
             }

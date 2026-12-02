@@ -21,6 +21,9 @@ pub enum ApiError {
     /// A unique name or optimistic revision conflicts with existing data.
     #[error("name already exists or revision has changed")]
     Conflict,
+    /// A durable authentication admission bucket is exhausted.
+    #[error("too many authentication attempts")]
+    RateLimited,
     /// An internal failure; details are deliberately not returned to callers.
     #[error("directory temporarily unavailable")]
     Unavailable,
@@ -57,6 +60,7 @@ impl ResponseError for ApiError {
             Self::Invalid(_) => StatusCode::BAD_REQUEST,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Conflict => StatusCode::CONFLICT,
+            Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
@@ -66,6 +70,9 @@ impl ResponseError for ApiError {
         response.insert_header(("Cache-Control", "no-store"));
         if matches!(self, Self::Unauthorized) {
             response.insert_header(("WWW-Authenticate", "Bearer"));
+        }
+        if matches!(self, Self::RateLimited) {
+            response.insert_header(("Retry-After", "60"));
         }
         response.json(serde_json::json!({"error": self.to_string()}))
     }

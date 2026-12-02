@@ -17,8 +17,12 @@ publication and host configuration selects groups permitted to log in.
 
 Use small glibc NSS/PAM adapters over a bounded Unix-domain socket. The daemon owns
 verified HTTPS, local-file precedence, cached directory state and group policy.
-Authenticate the socket peer before accepting password operations. Encrypt local
-cache records with AES-GCM and use a memory-hard scrypt verifier for offline login.
+Capture kernel peer credentials before reading request bytes. Limit each non-root
+UID to eight workers, restrict all non-root callers to 56 of the 64 global workers
+and reserve eight slots for root PAM/session operations. Incomplete request framing
+expires after two seconds. Authenticate that captured peer before accepting password
+operations. Encrypt local cache records with AES-GCM and use a memory-hard scrypt
+verifier for offline login.
 A live server denial removes cached authorization; a network failure can use a
 bounded old authorization. Offline attempts cannot renew their original deadline.
 

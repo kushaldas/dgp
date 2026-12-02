@@ -70,6 +70,13 @@ and the breach list. Checks cannot be disabled. Password/TOTP has a minimum floo
 of 10 characters; a separate single-factor machine password has a floor of 15.
 Group policy can raise these values. The maximum is 128 characters.
 
+Authentication attempts use replica-shared one-minute limits for the whole
+directory, each network peer and each peer/account pair. Browser login, Unix
+password authentication and LDAP password bind share those limits. A rejected
+request returns ``Retry-After: 60`` where the protocol supports HTTP headers.
+Failed proofs impose only a fixed two-second credential delay; they do not build
+up to a long account lock.
+
 The portal provides private live feedback while you type. Feedback does not stage
 or save the password and does not replace validation at commit. A strong-looking
 password can still fail if it includes account information, appears in the breach

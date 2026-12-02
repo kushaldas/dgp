@@ -34,6 +34,32 @@ def public_key():
     return ed25519.Ed25519PrivateKey.generate().public_key().public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH).decode()
 
 
+def test_unix_server_partitions_unprivileged_workers_and_reserves_root(tmp_path):
+    path = tmp_path / 'admission.sock'
+    with Server(str(path), Handler) as server:
+        admitted = []
+        for uid in range(1000, 1007):
+            for _ in range(8):
+                assert server.acquire_uid(uid)
+                admitted.append(uid)
+        assert not server.acquire_uid(2000)
+        for _ in range(8):
+            assert server.acquire_uid(0)
+            admitted.append(0)
+        assert not server.acquire_uid(0)
+        for uid in admitted:
+            server.release_uid(uid)
+        assert server.uid_slots == {}
+
+        for _ in range(8):
+            assert server.acquire_uid(3000)
+        assert not server.acquire_uid(3000)
+        assert server.acquire_uid(3001)
+        for _ in range(8):
+            server.release_uid(3000)
+        server.release_uid(3001)
+
+
 def test_posix_namespace_private_groups_and_rename(api, anonymous, person, person_data):
     identity = posix(api, person)
     derived = 0x70000000 | (int(person['uuid'].replace('-', ''), 16) & 0xFFFFFF)
@@ -74,6 +100,7 @@ def test_posix_authority_password_isolation_and_softlock(api, anonymous, person,
     assert response.status == 200 and 'token' not in response.json() and 'set-cookie' not in response.headers
     assert anonymous.post('/api/v1/unix/authenticate', data={'name': person['name'], 'password': 'incorrect'}).status == 401
     assert anonymous.post('/api/v1/unix/authenticate', data={'name': person['name'], 'password': PASSWORD}).status == 401
+    assert db.execute("SELECT locked_until-now()<=interval '2 seconds' FROM unix_password WHERE entry_id=%s", (person['uuid'],)).fetchone()[0]
     assert api.post(f"/api/v1/persons/{person['uuid']}/softlock-reset").status == 204
     assert anonymous.post('/api/v1/unix/authenticate', data={'name': person['name'], 'password': PASSWORD}).status == 200
     assert anonymous.delete(path + '/unix-password').status == 204

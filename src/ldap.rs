@@ -11,7 +11,12 @@ use ldap3_proto::{LdapCodec, proto::*};
 use sea_orm::TransactionTrait;
 use serde::Deserialize;
 use serde_json::json;
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::{net::TcpListener, sync::Semaphore};
 use tokio_rustls::{TlsAcceptor, rustls};
 use tokio_util::codec::Framed;
@@ -20,6 +25,59 @@ use tunnelbana_runtime::{
     actix_web::{HttpResponse, web},
     core::config::TlsConfig,
 };
+
+const CONNECTION_LIMIT: usize = 64;
+const PEER_CONNECTION_LIMIT: usize = 8;
+const FIRST_MESSAGE_TIMEOUT: Duration = Duration::from_secs(5);
+const ANONYMOUS_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const BOUND_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Bound active pre-authentication work per network source without retaining history.
+struct PeerCapacity {
+    active: Mutex<HashMap<IpAddr, usize>>,
+}
+impl PeerCapacity {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            active: Mutex::new(HashMap::new()),
+        })
+    }
+    fn try_acquire(self: &Arc<Self>, peer: IpAddr) -> Option<PeerPermit> {
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let count = active.entry(peer).or_default();
+        if *count >= PEER_CONNECTION_LIMIT {
+            return None;
+        }
+        *count += 1;
+        Some(PeerPermit {
+            capacity: self.clone(),
+            peer,
+        })
+    }
+}
+/// Release a source slot on every handshake, protocol, timeout and disconnect path.
+struct PeerPermit {
+    capacity: Arc<PeerCapacity>,
+    peer: IpAddr,
+}
+impl Drop for PeerPermit {
+    fn drop(&mut self) {
+        let mut active = self
+            .capacity
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(count) = active.get_mut(&self.peer) {
+            *count -= 1;
+            if *count == 0 {
+                active.remove(&self.peer);
+            }
+        }
+    }
+}
 
 /// The startup base is immutable until restart; other settings are resolved live.
 pub struct Gateway {
@@ -133,9 +191,14 @@ impl Gateway {
     }
     /// Limit live TLS connections and idle time; no plaintext or StartTLS listener exists.
     pub async fn run(self, state: web::Data<AppState>) -> anyhow::Result<()> {
-        let capacity = Arc::new(Semaphore::new(64));
+        let capacity = Arc::new(Semaphore::new(CONNECTION_LIMIT));
+        let peer_capacity = PeerCapacity::new();
         loop {
             let (socket, peer) = self.listener.accept().await?;
+            let Some(peer_permit) = peer_capacity.try_acquire(peer.ip()) else {
+                drop(socket);
+                continue;
+            };
             let Ok(permit) = capacity.clone().try_acquire_owned() else {
                 drop(socket);
                 continue;
@@ -145,14 +208,21 @@ impl Gateway {
             let base = self.base.clone();
             tokio::spawn(async move {
                 let _permit = permit;
+                let _peer_permit = peer_permit;
                 if let Ok(Ok(stream)) =
                     tokio::time::timeout(Duration::from_secs(10), tls.accept(socket)).await
                 {
                     let mut stream = Framed::new(stream, LdapCodec::new(Some(32768), Some(24)));
                     let mut identity = identity::Identity::Anonymous;
-                    for _ in 0..4096 {
-                        let Ok(Some(Ok(message))) =
-                            tokio::time::timeout(Duration::from_secs(120), stream.next()).await
+                    for request_number in 0..4096 {
+                        let idle = if request_number == 0 {
+                            FIRST_MESSAGE_TIMEOUT
+                        } else if matches!(&identity, identity::Identity::Anonymous) {
+                            ANONYMOUS_IDLE_TIMEOUT
+                        } else {
+                            BOUND_IDLE_TIMEOUT
+                        };
+                        let Ok(Some(Ok(message))) = tokio::time::timeout(idle, stream.next()).await
                         else {
                             break;
                         };
@@ -208,6 +278,7 @@ fn result(code: LdapResultCode) -> LdapResult {
         referral: vec![],
     }
 }
+
 /// Convert only known public error classes to LDAP status codes.
 fn error_code(error: ApiError) -> LdapResultCode {
     match error {
@@ -252,7 +323,7 @@ async fn handle(
         } else if !matches!(bind.cred, LdapBindCred::Simple(_)) {
             LdapResultCode::AuthMethodNotSupported
         } else {
-            match identity::bind(state, base, bind).await {
+            match identity::bind(state, base, bind, peer.ip()).await {
                 Ok(bound) => {
                     *identity = bound;
                     LdapResultCode::Success
@@ -349,5 +420,32 @@ async fn handle(
             name: None,
             value: None,
         })],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peer_capacity_isolated_and_released() {
+        let capacity = PeerCapacity::new();
+        let first = "192.0.2.10".parse().unwrap();
+        let second = "192.0.2.11".parse().unwrap();
+        let mut permits = (0..PEER_CONNECTION_LIMIT)
+            .map(|_| capacity.try_acquire(first).unwrap())
+            .collect::<Vec<_>>();
+        assert!(capacity.try_acquire(first).is_none());
+        assert!(capacity.try_acquire(second).is_some());
+        permits.pop();
+        assert!(capacity.try_acquire(first).is_some());
+        drop(permits);
+        assert!(
+            !capacity
+                .active
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&first)
+        );
     }
 }
