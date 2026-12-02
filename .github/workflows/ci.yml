@@ -67,13 +67,13 @@ jobs:
             esac
 
             case "$path" in
-              Cargo.toml|Cargo.lock|src/*|migrations/*|web/*|docs/openapi.json|docs/tunnelbana-source.sha256|scripts/checks.sh|Dockerfile|compose.yaml)
+              Cargo.toml|Cargo.lock|.cargo/*|src/*|migrations/*|web/*|docs/openapi.json|docs/tunnelbana-source.sha256|scripts/checks.sh|Dockerfile|compose.yaml)
                 rust=true
                 ;;
             esac
 
             case "$path" in
-              Dockerfile|.dockerignore|compose.yaml|config/*|deploy/*)
+              Dockerfile|.dockerignore|.cargo/*|compose.yaml|config/*|deploy/*)
                 image=true
                 ;;
             esac
