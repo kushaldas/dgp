@@ -106,6 +106,7 @@ pub async fn access<C: ConnectionTrait>(db: &C, proof: &Proof) -> Result<Access,
         writable: false,
         roles,
         policy,
+        managed: None,
     })
 }
 /// Safe enrollment metadata is visible to the account itself and certificate administrators.
@@ -130,6 +131,7 @@ struct Enrollment {
     label: String,
 }
 /// Bind one public key to an immutable account under an explicit administrative capability.
+/// Privileged targets also require the authority to reset that account's credentials.
 async fn enroll(
     actor: Operator,
     state: web::Data<AppState>,
@@ -151,8 +153,7 @@ async fn enroll(
     let proof = proof(&pem.contents)?;
     let tx = state.db.begin().await?;
     groups::lock_graph(&tx).await?;
-    let access = actor.access(&tx).await?;
-    access.write("idm_client_certificate_admins")?;
+    let access = actor.certificate_write(&tx, *id).await?;
     sql::one(&tx,"SELECT id FROM directory_entry WHERE id=$1 AND kind IN ('person','service') AND name<>'anonymous' AND deleted_at IS NULL",vec![(*id).into()]).await?.ok_or(ApiError::NotFound)?;
     let count:i64=sql::one(&tx,"SELECT count(*) AS count FROM account_certificate WHERE entry_id=$1 AND revoked_at IS NULL",vec![(*id).into()]).await?.ok_or(ApiError::Unavailable)?.try_get("","count")?;
     if count >= 64 {

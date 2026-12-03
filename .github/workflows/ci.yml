@@ -26,7 +26,7 @@ jobs:
       rust: ${{ steps.classify.outputs.rust }}
     steps:
       - name: Check out DGP
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           path: dgp
@@ -98,7 +98,7 @@ jobs:
         working-directory: dgp
     steps:
       - name: Check out DGP
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: dgp
           persist-credentials: false
@@ -117,7 +117,7 @@ jobs:
         working-directory: dgp
     steps:
       - name: Check out DGP
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: dgp
           persist-credentials: false
@@ -148,13 +148,13 @@ jobs:
         working-directory: dgp
     steps:
       - name: Check out DGP
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: dgp
           persist-credentials: false
 
       - name: Check out the pinned Tunnelbana source
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: SUNET/tunnelbana
           ref: ${{ env.TUNNELBANA_REVISION }}
@@ -181,7 +181,7 @@ jobs:
         working-directory: dgp
     steps:
       - name: Check out DGP
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: dgp
           persist-credentials: false
@@ -226,7 +226,7 @@ jobs:
         working-directory: dgp
     steps:
       - name: Check out DGP
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: dgp
           persist-credentials: false
@@ -254,13 +254,13 @@ jobs:
         working-directory: dgp
     steps:
       - name: Check out DGP
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: dgp
           persist-credentials: false
 
       - name: Check out the pinned Tunnelbana source
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: SUNET/tunnelbana
           ref: ${{ env.TUNNELBANA_REVISION }}

@@ -188,7 +188,8 @@ def test_browser_recovery_code_revocation(api, person, portal, playwright, base_
     expect(page.get_by_role('heading', name='Profile', exact=True)).to_be_visible()
     with device_client(playwright, base_url) as other:
         assert other.post('/api/v1/auth/start', data={'name': person['name']}).status == 200
-        assert other.post('/api/v1/auth/totp', data={'code': account['codes'].pop()}).status == 401
+        assert other.post('/api/v1/auth/totp', data={'code': account['codes'].pop()}).status == 200
+        assert other.post('/api/v1/auth/password', data={'password': account['password']}).status == 401
 
 
 def test_oauth_waits_for_authorization_before_login(page, base_url, oidc):

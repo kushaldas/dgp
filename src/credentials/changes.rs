@@ -204,8 +204,11 @@ pub(super) async fn commit(
                 return Err(ApiError::Invalid("credential has no primary password"));
             }
             let material: Value = row.try_get("", "material")?;
-            let mut mfa: Mfa =
-                secrets.open("mfa", material.as_str().ok_or(ApiError::Unavailable)?)?;
+            let mut mfa = Mfa::open(
+                secrets,
+                *id,
+                material.as_str().ok_or(ApiError::Unavailable)?,
+            )?;
             if let Some(codes) = &change.recovery {
                 mfa.recovery = codes.clone();
             }
@@ -231,7 +234,7 @@ pub(super) async fn commit(
             sql::exec(
                 tx,
                 "UPDATE credential SET material=$2 WHERE id=$1",
-                vec![(*id).into(), json!(secrets.seal("mfa", &mfa)?).into()],
+                vec![(*id).into(), json!(mfa.seal(secrets, *id)?).into()],
             )
             .await?;
         }

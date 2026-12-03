@@ -3,6 +3,7 @@
 //! The protocol engine is grindvakt, also used by Tunnelbana. DGP supplies live
 //! authorization and PostgreSQL state; no authority is inferred from token claims.
 
+mod admission;
 mod protocol;
 pub use protocol::configure as protocol_routes;
 
@@ -18,7 +19,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    net::IpAddr,
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicI64, Ordering},
+    },
+    time::Duration,
 };
 use tunnelbana_runtime::actix_web::{HttpResponse, web};
 use uuid::Uuid;
@@ -66,11 +72,15 @@ async fn set_image(
     name: web::Path<String>,
     bytes: web::Bytes,
 ) -> Result<HttpResponse, ApiError> {
+    // Authorize cheaply, then decode outside the graph lock; both the
+    // authorization and the application are re-checked under the lock.
+    admin(&actor, &state.db, true).await?;
+    let image = crate::branding::Image::new(bytes.to_vec())?;
     let tx = state.db.begin().await?;
     groups::lock_graph(&tx).await?;
     admin(&actor, &tx, true).await?;
     let app = application(&tx, &state, &name).await?;
-    crate::branding::store(&tx, &format!("oauth:{}", app.id), bytes.to_vec()).await?;
+    image.store(&tx, &format!("oauth:{}", app.id)).await?;
     audit(&tx, &actor, app.id, "image_upload", app.revision).await?;
     tx.commit().await?;
     Ok(HttpResponse::NoContent().finish())
@@ -931,11 +941,65 @@ fn decode_federation_client(value: Value, app: &Application) -> Result<Client, A
     Ok(client)
 }
 
+/// Admission bounds for trust-chain resolution, which happens before any client
+/// authentication and fans out to remote trust anchors and RP endpoints.
+struct FederationAdmission {
+    /// Uncached resolutions per peer (IPv6 by /64) per minute.
+    peers: admission::Window,
+    /// Uncached resolutions per process per minute, protecting the anchors too.
+    global: admission::Window,
+    /// Recently failed (template, revision, entity) resolutions.
+    failures: admission::Expiring,
+    /// Resolutions in flight; callers over the cap are refused, not queued.
+    active: admission::Gate,
+}
+const FEDERATION_PEER_LIMIT: u32 = 120;
+const FEDERATION_GLOBAL_LIMIT: u32 = 600;
+const FEDERATION_CONCURRENCY: usize = 8;
+const FEDERATION_NEGATIVE_TTL: Duration = Duration::from_secs(60);
+/// Wall-clock cap on all remote fetches for one resolution.
+const FEDERATION_DEADLINE: Duration = Duration::from_secs(20);
+static FEDERATION: LazyLock<FederationAdmission> = LazyLock::new(|| FederationAdmission {
+    peers: admission::Window::new(FEDERATION_PEER_LIMIT, Duration::from_secs(60), 65536),
+    global: admission::Window::new(FEDERATION_GLOBAL_LIMIT, Duration::from_secs(60), 1),
+    failures: admission::Expiring::new(FEDERATION_NEGATIVE_TTL, 65536),
+    active: admission::Gate::new(FEDERATION_CONCURRENCY),
+});
+
+impl FederationAdmission {
+    /// Apply the negative cache, rate limits and concurrency cap, then run `resolve`
+    /// under the total deadline. Only resolution failures are remembered.
+    async fn run<T>(
+        &self,
+        failure_key: &str,
+        peer: Option<IpAddr>,
+        resolve: impl Future<Output = Result<T, ApiError>>,
+    ) -> Result<T, ApiError> {
+        if self.failures.contains(failure_key) {
+            return Err(ApiError::Invalid("federation client could not be resolved"));
+        }
+        if !self.peers.admit(&admission::peer_key(peer)) || !self.global.admit("global") {
+            return Err(ApiError::RateLimited);
+        }
+        let _permit = self.active.try_acquire().ok_or(ApiError::RateLimited)?;
+        let result = tokio::time::timeout(FEDERATION_DEADLINE, resolve)
+            .await
+            .unwrap_or(Err(ApiError::Invalid(
+                "federation client resolution timed out",
+            )));
+        if matches!(result, Err(ApiError::Invalid(_))) {
+            self.failures.insert(failure_key);
+        }
+        result
+    }
+}
+
 /// Resolve one RP only through pinned anchors, then cache no longer than signed trust permits.
 async fn resolve_federation_client(
     state: &AppState,
     app: &Application,
     entity_id: &str,
+    peer: Option<IpAddr>,
 ) -> Result<Client, ApiError> {
     let config = app.config.federation.as_ref().ok_or(ApiError::NotFound)?;
     if !config.automatic_registration {
@@ -954,6 +1018,30 @@ async fn resolve_federation_client(
         return decode_federation_client(row.try_get("", "client")?, app);
     }
 
+    let failure_key = format!("{}:{}:{entity_id}", app.id, app.revision);
+    let (client, snapshot, expiry) = FEDERATION
+        .run(
+            &failure_key,
+            peer,
+            fetch_federation_client(app, config, entity_id),
+        )
+        .await?;
+    sql::exec(
+        &state.db,
+        "INSERT INTO oauth_federation_client(oauth_client_id,entity_id,client,template_revision,expires_at) VALUES($1,$2,$3,$4,to_timestamp($5)) ON CONFLICT(oauth_client_id,entity_id) DO UPDATE SET client=EXCLUDED.client,template_revision=EXCLUDED.template_revision,expires_at=EXCLUDED.expires_at",
+        vec![app.id.into(), entity_id.into(), snapshot.into(), app.revision.into(), (expiry as i64).into()],
+    )
+    .await?;
+    Ok(client)
+}
+
+/// Perform the remote part of a resolution: trust chain, keys and sector document.
+/// Returns the client, its cache snapshot and the cache expiry.
+async fn fetch_federation_client(
+    app: &Application,
+    config: &FederationConfig,
+    entity_id: &str,
+) -> Result<(Client, Value, u64), ApiError> {
     let http = crate::outbound::client_with_ca_pem(config.ca_pem.as_deref().map(str::as_bytes))
         .map_err(|_| ApiError::Unavailable)?;
     let resolved =
@@ -1099,13 +1187,46 @@ async fn resolve_federation_client(
     if let Some(algorithm) = metadata.get("id_token_signed_response_alg") {
         snapshot["id_token_signed_response_alg"] = algorithm.clone();
     }
-    sql::exec(
-        &state.db,
-        "INSERT INTO oauth_federation_client(oauth_client_id,entity_id,client,template_revision,expires_at) VALUES($1,$2,$3,$4,to_timestamp($5)) ON CONFLICT(oauth_client_id,entity_id) DO UPDATE SET client=EXCLUDED.client,template_revision=EXCLUDED.template_revision,expires_at=EXCLUDED.expires_at",
-        vec![app.id.into(), entity_id.into(), snapshot.into(), app.revision.into(), (expiry as i64).into()],
-    )
-    .await?;
-    Ok(client)
+    Ok((client, snapshot, expiry))
+}
+
+/// Delete expired OAuth protocol rows in bounded batches and return how many went.
+///
+/// Every protocol read already treats these rows as absent: pending flows and
+/// artifacts are filtered by `expires_at`, and a grant past its expiry can mint
+/// nothing. An hour of slack keeps recent rows for diagnosis. Consumed refresh
+/// tokens stay until their grant expires so replay detection still sees them.
+/// No graph lock is needed.
+pub(crate) async fn prune<C: ConnectionTrait>(db: &C) -> Result<u64, ApiError> {
+    let mut removed = 0;
+    for statement in [
+        "DELETE FROM oauth_pending WHERE token_hash IN (SELECT token_hash FROM oauth_pending WHERE expires_at<clock_timestamp()-interval '1 hour' LIMIT 5000)",
+        "DELETE FROM oauth_artifact WHERE token_hash IN (SELECT token_hash FROM oauth_artifact WHERE expires_at<clock_timestamp()-interval '1 hour' LIMIT 5000)",
+        "DELETE FROM oauth_grant WHERE id IN (SELECT g.id FROM oauth_grant g WHERE g.expires_at<clock_timestamp()-interval '1 hour' AND NOT EXISTS(SELECT 1 FROM oauth_artifact a WHERE a.grant_id=g.id) LIMIT 5000)",
+    ] {
+        removed += sql::exec(db, statement, vec![]).await?.rows_affected();
+    }
+    Ok(removed)
+}
+
+/// Prune at most once a minute per process from the protocol hot paths.
+///
+/// This runs outside the graph lock in its own statements. A failure is logged
+/// and never fails the protocol request that happened to trigger it.
+async fn prune_expired(db: &sea_orm::DatabaseConnection) {
+    static LAST: AtomicI64 = AtomicI64::new(0);
+    let now = Utc::now().timestamp();
+    let last = LAST.load(Ordering::Relaxed);
+    if now - last < 60
+        || LAST
+            .compare_exchange(last, now, Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+    {
+        return;
+    }
+    if prune(db).await.is_err() {
+        tracing::warn!(event = "oauth_prune_failed");
+    }
 }
 
 /// Re-read a cached registration in the transaction consuming protected flow state.
@@ -1739,6 +1860,68 @@ mod tests {
         let mut key = grindvakt::jose_rs::jwk::generate_ec("P-256").unwrap();
         key.d = None;
         json!(key)
+    }
+
+    fn federation_admission(peer_limit: u32, concurrency: usize) -> FederationAdmission {
+        FederationAdmission {
+            peers: admission::Window::new(peer_limit, Duration::from_secs(60), 16),
+            global: admission::Window::new(100, Duration::from_secs(60), 1),
+            failures: admission::Expiring::new(Duration::from_secs(60), 16),
+            active: admission::Gate::new(concurrency),
+        }
+    }
+
+    #[tokio::test]
+    async fn federation_resolution_caches_failures_and_limits_peers() {
+        let admission = federation_admission(3, 8);
+        let peer = Some("192.0.2.1".parse().unwrap());
+        let other = Some("198.51.100.1".parse().unwrap());
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let resolve = || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        };
+        let failed = admission
+            .run("a", peer, async {
+                Err::<(), _>(ApiError::Invalid("bad metadata"))
+            })
+            .await;
+        assert!(matches!(failed, Err(ApiError::Invalid(_))));
+        // A remembered failure answers without fetching or spending the budget.
+        let cached = admission.run("a", peer, resolve()).await;
+        assert!(matches!(cached, Err(ApiError::Invalid(_))));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        // Local outages are not remembered as remote failures.
+        let outage = admission
+            .run("b", peer, async { Err::<(), _>(ApiError::Unavailable) })
+            .await;
+        assert!(matches!(outage, Err(ApiError::Unavailable)));
+        assert!(admission.run("b", peer, resolve()).await.is_ok());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // The peer has used its three uncached resolutions; another peer has not.
+        assert!(matches!(
+            admission.run("c", peer, resolve()).await,
+            Err(ApiError::RateLimited)
+        ));
+        assert!(admission.run("c", other, resolve()).await.is_ok());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn federation_resolution_refuses_over_concurrency_cap() {
+        let admission = federation_admission(10, 1);
+        let held = admission.active.try_acquire().unwrap();
+        let refused = admission
+            .run("a", None, async { Ok::<(), ApiError>(()) })
+            .await;
+        assert!(matches!(refused, Err(ApiError::RateLimited)));
+        drop(held);
+        assert!(
+            admission
+                .run("a", None, async { Ok::<(), ApiError>(()) })
+                .await
+                .is_ok()
+        );
     }
 
     #[test]

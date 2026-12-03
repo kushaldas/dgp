@@ -64,7 +64,10 @@ Enroll client certificates
 --------------------------
 
 Elevated ``idm_client_certificate_admins`` members can enroll one currently valid
-client leaf certificate for a person or service::
+client leaf certificate for a person or service. For a high-privilege account the
+caller also needs authority to reset that account's credentials (normally
+``idm_people_admins`` and, for a silo member, that silo); an administrator may
+always enroll for their own account::
 
     dgpctl person certificate create alice alice-client.pem 'Hardware certificate'
     dgpctl person certificate status alice

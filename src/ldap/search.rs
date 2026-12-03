@@ -4,7 +4,22 @@ use crate::{api::AppState, auth::Access, error::ApiError, groups, sql};
 use ldap3_proto::proto::*;
 use sea_orm::{AccessMode, DatabaseTransaction, IsolationLevel, TransactionTrait};
 use std::collections::BTreeMap;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
+
+/// LDAP shares the HTTP database pool; bound concurrent directory work so
+/// clients on 64 TLS connections cannot monopolize it.
+static DB_WORK: Semaphore = Semaphore::const_new(8);
+/// Anonymous binds need no credential, so their policy limits are capped further.
+const ANONYMOUS_MAX_RESULTS: u32 = 100;
+const ANONYMOUS_MAX_FILTER_TEST: u32 = 512;
+/// Bound filter pushdown so a hostile filter cannot build an oversized statement.
+const PUSHDOWN_DEPTH: usize = 8;
+const PUSHDOWN_PARAMS: usize = 32;
+/// Unix identity presence as used by the projected POSIX attributes.
+const UNIX: &str = "EXISTS(SELECT 1 FROM unix_identity u WHERE u.entry_id=e.id)";
+/// The projected display name, matching the `COALESCE` used by `entry`.
+const DISPLAY: &str = "COALESCE((SELECT a.display_name FROM dgp_live_account a WHERE a.id=e.id LIMIT 1),(SELECT g.description FROM directory_group g WHERE g.id=e.id))";
 
 /// Separate native and compatibility attributes only for wildcard selection.
 struct Entry {
@@ -233,10 +248,12 @@ async fn select(tx: &DatabaseTransaction, selector: &str, host: &str) -> Result<
     } else {
         value
     };
+    let value = value.to_ascii_lowercase();
+    let (column, value) = crate::domain::EntrySelector::parse(&value).bind("id", "name", None);
     sql::one(
         tx,
-        "SELECT id FROM directory_entry WHERE (name=$1 OR id::text=$1) AND deleted_at IS NULL",
-        vec![value.to_ascii_lowercase().into()],
+        &format!("SELECT id FROM directory_entry WHERE {column}=$1 AND deleted_at IS NULL"),
+        vec![value],
     )
     .await?
     .ok_or(ApiError::NotFound)?
@@ -272,6 +289,121 @@ fn known(name: &str) -> bool {
             | "supportedextension"
             | "vendorname"
     )
+}
+/// Bind a pushdown value; `None` leaves `params` unchanged and disables narrowing.
+fn bind(params: &mut Vec<String>, value: String) -> Option<String> {
+    if params.len() >= PUSHDOWN_PARAMS || value.contains('\0') {
+        return None;
+    }
+    params.push(value);
+    // `$1` is the row limit.
+    Some(format!("${}::text", params.len() + 1))
+}
+/// Escape LIKE metacharacters using PostgreSQL's default backslash escape.
+fn like_escape(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for c in value.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
+}
+/// Derive a SQL condition on `directory_entry e` that every entry for which
+/// `filter` evaluates to TRUE must satisfy. `None` means no narrowing; the full
+/// filter is still evaluated in memory, so this only skips entry construction.
+/// A `None` result never leaves new values in `params`.
+fn pushdown(filter: &LdapFilter, params: &mut Vec<String>, depth: usize) -> Option<String> {
+    if depth > PUSHDOWN_DEPTH {
+        return None;
+    }
+    match filter {
+        LdapFilter::And(children) => {
+            let parts = children
+                .iter()
+                .filter_map(|child| pushdown(child, params, depth + 1))
+                .map(|part| format!("({part})"))
+                .collect::<Vec<_>>();
+            (!parts.is_empty()).then(|| parts.join(" AND "))
+        }
+        LdapFilter::Or(children) if !children.is_empty() => {
+            let mark = params.len();
+            let parts = children
+                .iter()
+                .map(|child| pushdown(child, params, depth + 1).map(|part| format!("({part})")))
+                .collect::<Option<Vec<_>>>();
+            if parts.is_none() {
+                params.truncate(mark);
+            }
+            Some(parts?.join(" OR "))
+        }
+        // C-collation lower() folds ASCII only, exactly like `eq_ignore_ascii_case`.
+        LdapFilter::Equality(name, value) => match name.to_ascii_lowercase().as_str() {
+            "class" | "objectclass" => Some(match value.to_ascii_lowercase().as_str() {
+                "group" => "e.kind='group'".into(),
+                "person" => "e.kind='person'".into(),
+                "service" => "e.kind='service'".into(),
+                "account" => "e.kind<>'group'".into(),
+                "posixaccount" => format!("e.kind<>'group' AND {UNIX}"),
+                "posixgroup" => format!("e.kind='group' AND {UNIX}"),
+                // Directory rows carry no other class; the root entry is not a row.
+                _ => "FALSE".into(),
+            }),
+            attribute => {
+                let column = match attribute {
+                    "name" | "uid" => "e.name",
+                    "uuid" | "entryuuid" => "e.id::text",
+                    "displayname" | "cn" => DISPLAY,
+                    _ => return None,
+                };
+                let value = bind(params, value.clone())?;
+                Some(format!(
+                    "lower(({column}) COLLATE \"C\")=lower({value} COLLATE \"C\")"
+                ))
+            }
+        },
+        LdapFilter::Present(name) => match name.to_ascii_lowercase().as_str() {
+            "gidnumber" => Some(UNIX.into()),
+            "uidnumber" | "loginshell" | "homedirectory" => {
+                Some(format!("e.kind<>'group' AND {UNIX}"))
+            }
+            "member" => Some("e.kind='group'".into()),
+            _ => None,
+        },
+        LdapFilter::Substring(name, pattern)
+            if matches!(name.to_ascii_lowercase().as_str(), "name" | "uid") =>
+        {
+            let mut pieces = pattern
+                .initial
+                .iter()
+                .chain(&pattern.any)
+                .chain(&pattern.final_);
+            // Unicode lowercasing of non-ASCII text is not C-collation lower().
+            if !pieces.all(|piece| piece.is_ascii()) {
+                return None;
+            }
+            let mut like = pattern
+                .initial
+                .as_deref()
+                .map(like_escape)
+                .unwrap_or_default();
+            like.push('%');
+            for part in &pattern.any {
+                like.push_str(&like_escape(part));
+                like.push('%');
+            }
+            if let Some(end) = &pattern.final_ {
+                like.push_str(&like_escape(end));
+            }
+            let like = bind(params, like.to_ascii_lowercase())?;
+            // Names are ASCII by schema; any other name falls back to memory matching.
+            Some(format!(
+                "lower(e.name COLLATE \"C\") LIKE {like} OR octet_length(e.name)<>char_length(e.name)"
+            ))
+        }
+        _ => None,
+    }
 }
 /// RFC filter composition preserves undefined values, including under NOT.
 fn matches(
@@ -356,6 +488,7 @@ pub(super) async fn run(
     identity: &Identity,
     request: &LdapSearchRequest,
 ) -> Result<(Vec<LdapSearchResultEntry>, LdapResultCode), ApiError> {
+    let _permit = DB_WORK.acquire().await.map_err(|_| ApiError::Unavailable)?;
     let tx = state
         .db
         .begin_with_config(
@@ -364,7 +497,13 @@ pub(super) async fn run(
         )
         .await?;
     let (access, policy) = identity::access(&tx, identity).await?;
-    let filter_limit = policy.limit_search_max_filter_test.min(8192);
+    let anonymous = matches!(identity, Identity::Anonymous);
+    let mut filter_limit = policy.limit_search_max_filter_test.min(8192);
+    let mut max_results = policy.limit_search_max_results;
+    if anonymous {
+        filter_limit = filter_limit.min(ANONYMOUS_MAX_FILTER_TEST);
+        max_results = max_results.min(ANONYMOUS_MAX_RESULTS);
+    }
     let attrs: i32 = sql::one(&tx, "SELECT queryable_attrs FROM ldap_config", vec![])
         .await?
         .ok_or(ApiError::Unavailable)?
@@ -410,10 +549,18 @@ pub(super) async fn run(
                 candidates.push(root);
             }
             if request.scope != LdapSearchScope::Base {
+                let mut params = vec![];
+                let narrowing = pushdown(&request.filter, &mut params, 0)
+                    .map(|condition| format!(" AND ({condition})"))
+                    .unwrap_or_default();
+                let mut values = vec![(i64::from(filter_limit) + 1).into()];
+                values.extend(params.into_iter().map(Into::into));
                 let rows = sql::all(
                     &tx,
-                    "SELECT id FROM directory_entry WHERE deleted_at IS NULL ORDER BY id LIMIT $1",
-                    vec![(i64::from(filter_limit) + 1).into()],
+                    &format!(
+                        "SELECT e.id FROM directory_entry e WHERE e.deleted_at IS NULL{narrowing} ORDER BY e.id LIMIT $1"
+                    ),
+                    values,
                 )
                 .await?;
                 truncated = rows.len() > filter_limit as usize;
@@ -424,11 +571,9 @@ pub(super) async fn run(
         }
     }
     let limit = if request.sizelimit > 0 {
-        policy
-            .limit_search_max_results
-            .min(request.sizelimit as u32)
+        max_results.min(request.sizelimit as u32)
     } else {
-        policy.limit_search_max_results
+        max_results
     };
     let mut budget = filter_limit;
     let mut response_bytes = 0usize;
@@ -447,6 +592,8 @@ pub(super) async fn run(
         let candidate = if let Some(root) = roots.next() {
             root
         } else if let Some((id, context)) = identifiers.next() {
+            // Construction costs several queries, so it spends the filter budget too.
+            budget -= 1;
             entry(&tx, id, host, &context, access.as_ref()).await?
         } else {
             break;
@@ -485,6 +632,7 @@ pub(super) async fn compare(
     identity: &Identity,
     request: LdapCompareRequest,
 ) -> Result<LdapResultCode, ApiError> {
+    let _permit = DB_WORK.acquire().await.map_err(|_| ApiError::Unavailable)?;
     let tx = state
         .db
         .begin_with_config(
@@ -543,5 +691,102 @@ mod tests {
             matches(&entry, &nested, &mut 1),
             Err(LdapResultCode::AdminLimitExceeded)
         );
+    }
+
+    fn eq(name: &str, value: &str) -> LdapFilter {
+        LdapFilter::Equality(name.into(), value.into())
+    }
+
+    /// Cheap filters narrow candidate rows; anything else falls back to memory.
+    #[test]
+    fn ldap_filter_pushdown_selection() {
+        let mut params = vec![];
+        let condition = pushdown(&eq("UID", "Alice"), &mut params, 0).unwrap();
+        assert_eq!(
+            condition,
+            "lower((e.name) COLLATE \"C\")=lower($2::text COLLATE \"C\")"
+        );
+        assert_eq!(params, ["Alice"]);
+
+        let mut params = vec![];
+        let filter = LdapFilter::And(vec![
+            eq("objectClass", "posixAccount"),
+            eq("mail", "private@example.com"),
+            eq("entryUUID", "X"),
+        ]);
+        let condition = pushdown(&filter, &mut params, 0).unwrap();
+        assert!(condition.starts_with("(e.kind<>'group' AND EXISTS("));
+        assert!(condition.ends_with("lower($2::text COLLATE \"C\"))"));
+        assert_eq!(params, ["X"]);
+        let mut params = vec![];
+        assert_eq!(
+            pushdown(&eq("objectclass", "top"), &mut params, 0).as_deref(),
+            Some("FALSE")
+        );
+
+        // One unnarrowed alternative disables the whole OR without stray binds.
+        let mut params = vec![];
+        let filter = LdapFilter::Or(vec![eq("uid", "a"), eq("mail", "x")]);
+        assert_eq!(pushdown(&filter, &mut params, 0), None);
+        assert!(params.is_empty());
+        let filter = LdapFilter::Or(vec![eq("uid", "a"), eq("cn", "b")]);
+        let condition = pushdown(&filter, &mut params, 0).unwrap();
+        assert!(condition.contains("$2::text") && condition.contains("$3::text"));
+        assert_eq!(params, ["a", "b"]);
+
+        // NOT, unknown attributes, NUL values and deep nesting are never narrowed.
+        let mut params = vec![];
+        let not = LdapFilter::Not(Box::new(eq("uid", "a")));
+        assert_eq!(pushdown(&not, &mut params, 0), None);
+        assert_eq!(pushdown(&eq("uid", "a\0"), &mut params, 0), None);
+        assert_eq!(
+            pushdown(&LdapFilter::Present("uid".into()), &mut params, 0),
+            None
+        );
+        let mut deep = eq("uid", "a");
+        for _ in 0..=PUSHDOWN_DEPTH {
+            deep = LdapFilter::And(vec![deep]);
+        }
+        assert_eq!(pushdown(&deep, &mut params, 0), None);
+        assert!(params.is_empty());
+        let wide = LdapFilter::And((0..=PUSHDOWN_PARAMS).map(|_| eq("uid", "a")).collect());
+        pushdown(&wide, &mut params, 0).unwrap();
+        assert_eq!(params.len(), PUSHDOWN_PARAMS);
+    }
+
+    /// Substrings on names become escaped LIKE patterns; non-ASCII is left to memory.
+    #[test]
+    fn ldap_substring_pushdown_escapes_like() {
+        let mut params = vec![];
+        let filter = LdapFilter::Substring(
+            "name".into(),
+            LdapSubstringFilter {
+                initial: Some("A_b".into()),
+                any: vec!["%".into()],
+                final_: Some("z\\".into()),
+            },
+        );
+        let condition = pushdown(&filter, &mut params, 0).unwrap();
+        assert!(condition.starts_with("lower(e.name COLLATE \"C\") LIKE $2::text OR "));
+        assert_eq!(params, ["a\\_b%\\%%z\\\\"]);
+        let filter = LdapFilter::Substring(
+            "uid".into(),
+            LdapSubstringFilter {
+                initial: Some("\u{212a}".into()),
+                any: vec![],
+                final_: None,
+            },
+        );
+        assert_eq!(pushdown(&filter, &mut params, 0), None);
+        let filter = LdapFilter::Substring(
+            "cn".into(),
+            LdapSubstringFilter {
+                initial: Some("a".into()),
+                any: vec![],
+                final_: None,
+            },
+        );
+        assert_eq!(pushdown(&filter, &mut params, 0), None);
+        assert_eq!(params.len(), 1);
     }
 }

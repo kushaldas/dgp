@@ -211,6 +211,24 @@ impl Extractor for Headers<'_> {
         self.0.keys().map(|key| key.as_str()).collect()
     }
 }
+/// Accept a client `traceparent` for correlation only. Clients choose the trace
+/// ID, but cannot unsample (hide) their own requests or inject `tracestate`.
+fn remote_parent(headers: &HeaderMap) -> opentelemetry::Context {
+    use opentelemetry::propagation::TextMapPropagator;
+    use opentelemetry::trace::{SpanContext, TraceContextExt, TraceFlags, TraceState};
+    let extracted = TraceContextPropagator::new().extract(&Headers(headers));
+    let remote = extracted.span().span_context().clone();
+    if !remote.is_valid() {
+        return opentelemetry::Context::new();
+    }
+    opentelemetry::Context::new().with_remote_span_context(SpanContext::new(
+        remote.trace_id(),
+        remote.span_id(),
+        TraceFlags::SAMPLED,
+        true,
+        TraceState::default(),
+    ))
+}
 /// Trace only route templates and status, never URLs, headers, bodies or SQL values.
 pub struct HttpObservability;
 impl<S, B> Transform<S, ServiceRequest> for HttpObservability
@@ -253,10 +271,7 @@ where
         let subject = AuditSubject::default();
         request.extensions_mut().insert(subject.clone());
         let span = tracing::info_span!("http.request",otel.kind="server",http.request.method=%request.method(),http.route=tracing::field::Empty,http.response.status_code=tracing::field::Empty);
-        let parent = opentelemetry::global::get_text_map_propagator(|propagator| {
-            propagator.extract(&Headers(request.headers()))
-        });
-        let _ = span.set_parent(parent);
+        let _ = span.set_parent(remote_parent(request.headers()));
         let future = self.service.call(request);
         Box::pin(
             async move {
@@ -300,5 +315,60 @@ where
             }
             .instrument(span),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opentelemetry::trace::TraceContextExt;
+    use tunnelbana_runtime::actix_web::http::header::{HeaderName, HeaderValue};
+
+    fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for (name, value) in pairs {
+            map.insert(
+                HeaderName::from_static(name),
+                HeaderValue::from_static(value),
+            );
+        }
+        map
+    }
+
+    /// Client trace context keeps its IDs but not its sampling decision or state.
+    #[test]
+    fn traceparent_correlates_without_trusting_flags_or_state() {
+        let parent = remote_parent(&headers(&[
+            (
+                "traceparent",
+                "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00",
+            ),
+            ("tracestate", "vendor=injected"),
+        ]));
+        let context = parent.span().span_context().clone();
+        assert!(context.is_valid() && context.is_remote() && context.is_sampled());
+        assert_eq!(
+            context.trace_id().to_string(),
+            "4bf92f3577b34da6a3ce929d0e0e4736"
+        );
+        assert_eq!(context.span_id().to_string(), "00f067aa0ba902b7");
+        assert_eq!(context.trace_state().header(), "");
+        for invalid in [
+            "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+            "not a traceparent",
+        ] {
+            let mut map = HeaderMap::new();
+            map.insert(
+                HeaderName::from_static("traceparent"),
+                HeaderValue::from_str(invalid).unwrap(),
+            );
+            assert!(!remote_parent(&map).span().span_context().is_valid());
+        }
+        assert!(
+            !remote_parent(&HeaderMap::new())
+                .span()
+                .span_context()
+                .is_valid()
+        );
     }
 }

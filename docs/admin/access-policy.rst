@@ -10,6 +10,23 @@ people and groups. Their protected emergency accounts are ``admin`` and
 of the other. Assign narrow built-in roles to named daily accounts and enroll
 emergency credentials without using them for routine work.
 
+The silo boundary is enforced on accounts and groups. Each silo administers
+itself, and only itself:
+
+* Resetting, importing, editing, expiring or recycling another account that is a
+  member of ``system_admins`` or ``idm_admins`` requires the caller to be a
+  member of every silo the account belongs to. For example,
+  ``idm_people_admins`` alone cannot reset ``admin``.
+* A silo member may issue credential resets for other members of the same silo
+  without any people-administration role, so ``admin`` can recover another
+  platform administrator after bootstrap is retired.
+* Membership, metadata, manager and policy of ``system_admins``, ``idm_admins``,
+  or a group nested inside either can be changed by members of that silo, and by
+  no one else. No further capability is needed.
+
+Bootstrap provisioning is exempt until retired. An account in both silos can be
+administered only by someone in both.
+
 Roles require current membership. Interactive writes also require a live write
 window. Service tokens are additionally bounded by their issued role ceiling.
 Entry ownership and source-yield rules can further restrict a role's operation.
@@ -68,6 +85,20 @@ Common capabilities
 Inspect built-in group descriptions through ``dgpctl group get NAME`` for the
 installed catalog. ``idm_high_privilege`` and privileged ancestry protect recovery
 and delegation paths; ordinary help-desk roles cannot reset those accounts.
+
+An entry is also privileged if it, or a group it belongs to, manages a privileged
+entry through ``entry_managed_by``, directly or through a chain of managed
+entries. Members of a group that owns a privileged service can mint that
+service's tokens, so the owner group and its members get the same protection:
+changing the group needs ``idm_access_control_admins``, and help-desk roles cannot
+reset its members. Enrolling a client certificate for a privileged account also
+needs the authority to reset that account's credentials, in addition to
+``idm_client_certificate_admins``.
+
+``idm_account_policy_admins`` can change policy on ordinary groups. Changing the
+policy of another privileged group also needs ``idm_access_control_admins``,
+because a policy can lock out or weaken every member. Silo groups follow the silo
+rule above.
 
 How policies combine
 --------------------

@@ -13,8 +13,13 @@ x-application: &application
     DGP_DB_PASSWORD_FILE: /run/dgp/db-password
     DGP_DB_CA_FILE: /run/dgp/ca.crt
     DGP_VALKEY_URL: ${DGP_VALKEY_URL:-redis://valkey/}
+    # The entrypoint adds this password to DGP_VALKEY_URL.
+    DGP_VALKEY_PASSWORD_FILE: /run/dgp/valkey-password
     DGP_BOOTSTRAP_TOKEN_FILE: /run/dgp/bootstrap-token
     DGP_STATE_KEY_FILE: /run/dgp/state-key
+    # Remote federation fetches refuse private addresses unless this is true.
+    # Only the disposable test stack, whose anchors run on the Compose network, sets it.
+    DGP_OUTBOUND_ALLOW_PRIVATE_NETWORKS: ${DGP_OUTBOUND_ALLOW_PRIVATE_NETWORKS:-false}
     DGP_OTEL_EXPORTER_OTLP_ENDPOINT: ${DGP_OTEL_EXPORTER_OTLP_ENDPOINT:-}
     DGP_OTEL_EXPORTER_OTLP_HEADERS: ${DGP_OTEL_EXPORTER_OTLP_HEADERS:-}
     DGP_OTEL_SERVICE_NAME: ${DGP_OTEL_SERVICE_NAME:-dgp}
@@ -50,6 +55,10 @@ services:
     entrypoint: [sh, /init-dev.sh]
     volumes:
       - secrets:/run/dgp
+      # Only init and the test runner mount the development CA key.
+      - dev-ca:/run/dgp-ca
+      - telemetry-secrets:/run/dgp-telemetry
+      - valkey-secrets:/run/dgp-valkey
       - ./deploy/init-dev.sh:/init-dev.sh:ro
 
   db:
@@ -79,15 +88,20 @@ services:
     # SETUID or SETGID after all Linux capabilities have been removed.
     user: "999:1000"
     # Replay writes must survive an unclean restart before they are acknowledged.
-    command: [valkey-server, --appendonly, "yes", --appendfsync, always, --save, ""]
+    # The config file carries requirepass, keeping the password out of argv.
+    command: [valkey-server, /run/dgp-valkey/valkey.conf, --appendonly, "yes", --appendfsync, always, --save, ""]
     read_only: true
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
     volumes:
       - valkey:/data
+      - valkey-secrets:/run/dgp-valkey:ro
+    depends_on:
+      init:
+        condition: service_completed_successfully
     healthcheck:
-      test: [CMD, valkey-cli, ping]
+      test: [CMD-SHELL, 'valkey-cli --no-auth-warning -a "$$(cat /run/dgp-valkey/password)" ping | grep -qx PONG']
       interval: 2s
       timeout: 3s
       retries: 30
@@ -121,14 +135,15 @@ services:
   telemetry:
     profiles: [test]
     image: otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
-    user: "10001:10001"
+    # A separate UID and volume: the collector cannot read application secrets.
+    user: "10002:10002"
     command: [--config=/etc/otelcol-contrib/config.yaml]
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     volumes:
       - ./tests/otel-collector.yaml:/etc/otelcol-contrib/config.yaml:ro
-      - secrets:/run/dgp:ro
+      - telemetry-secrets:/run/dgp-telemetry:ro
       - ${DGP_ENTRY_MIGRATIONS:-./deploy/migrations.d}:/data/test
 
   checks:
@@ -153,6 +168,8 @@ services:
       NODE_EXTRA_CA_CERTS: /run/dgp/ca.crt
     volumes:
       - secrets:/run/dgp:ro
+      # Certificate tests issue client certificates from the development CA.
+      - dev-ca:/run/dgp-ca:ro
       - ${DGP_ENTRY_MIGRATIONS:-./deploy/migrations.d}:/data/migrations.d
     depends_on:
       app:
@@ -223,6 +240,9 @@ services:
 
 volumes:
   secrets:
+  dev-ca:
+  telemetry-secrets:
+  valkey-secrets:
   postgres:
   valkey:
   cargo:

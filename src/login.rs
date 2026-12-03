@@ -4,6 +4,7 @@ use crate::{
     api::AppState,
     auth::Operator,
     auth_rate,
+    auth_rate::Verdict,
     credentials::{self, Mfa},
     error::ApiError,
     groups, security, sql,
@@ -60,6 +61,31 @@ fn origin(request: &HttpRequest, state: &AppState) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// The connecting address used for admission and per-peer failure holds.
+fn peer(request: &HttpRequest) -> Option<std::net::IpAddr> {
+    request.peer_addr().map(|addr| addr.ip())
+}
+
+/// Resolve a login name to its undeleted person.
+async fn live(tx: &DatabaseTransaction, name: &str) -> Result<Uuid, ApiError> {
+    Ok(sql::one(
+        tx,
+        "SELECT id FROM person WHERE name=$1 AND deleted_at IS NULL",
+        vec![name.into()],
+    )
+    .await?
+    .ok_or(ApiError::Unauthorized)?
+    .try_get("", "id")?)
+}
+
+/// Only clients without browser fetch metadata receive the session token in the body.
+/// Browsers always send `Origin` or `Sec-Fetch-Mode` on these POSTs and page scripts
+/// cannot suppress either, so script injection cannot read a browser session's bearer.
+fn bearer_client(request: &HttpRequest) -> bool {
+    let headers = request.headers();
+    !headers.contains_key("origin") && !headers.contains_key("sec-fetch-mode")
+}
+
 /// Client chooses an enrolled credential, never claims its strength or account UUID.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -82,29 +108,25 @@ async fn start(
     if input.name.len() > 64 {
         return Err(ApiError::Unauthorized);
     }
+    let peer = peer(&request);
+    let name = input.name.to_ascii_lowercase();
+    // Count the ceremony in its own short transaction: every later rejection keeps
+    // its rate-limit evidence, and the shared counters are never held under the graph lock.
     let tx = state.db.begin().await?;
-    groups::lock_graph(&tx).await?;
-    let row = sql::one(
-        &tx,
-        "SELECT id FROM person WHERE name=$1 AND deleted_at IS NULL",
-        vec![input.name.to_ascii_lowercase().into()],
-    )
-    .await?
-    .ok_or(ApiError::Unauthorized)?;
-    let person: Uuid = row.try_get("", "id")?;
+    let person = live(&tx, &name).await?;
     crate::observability::mark(&request, &tx, &state.origin, person).await;
     credentials::live_person(&tx, person).await?;
-    if !auth_rate::admit(
-        &tx,
-        &state,
-        request.peer_addr().map(|addr| addr.ip()),
-        person,
-    )
-    .await?
-    {
-        tx.commit().await?;
+    let admitted = auth_rate::admit(&tx, &state, peer, person).await?;
+    tx.commit().await?;
+    if !admitted {
         return Err(ApiError::RateLimited);
     }
+    let tx = state.db.begin().await?;
+    groups::lock_graph(&tx).await?;
+    if live(&tx, &name).await? != person {
+        return Err(ApiError::Unauthorized);
+    }
+    credentials::live_person(&tx, person).await?;
     let mut credential = input.credential;
     let reauth = if input.reauth {
         let access = actor.ok_or(ApiError::Unauthorized)?.access(&tx).await?;
@@ -118,7 +140,7 @@ async fn start(
     } else {
         None
     };
-    let rows = sql::all(&tx, "SELECT id,label,kind,material,locked_until FROM credential WHERE person_id=$1 AND revoked_at IS NULL AND ($2::uuid IS NULL OR id=$2) ORDER BY created_at LIMIT 64", vec![person.into(),credential.into()]).await?;
+    let rows = sql::all(&tx, "SELECT id,label,kind,material FROM credential WHERE person_id=$1 AND revoked_at IS NULL AND ($2::uuid IS NULL OR id=$2) ORDER BY created_at LIMIT 64", vec![person.into(),credential.into()]).await?;
     let policy = groups::effective_policy(&tx, person).await?;
     let trust = crate::attestation::trust(&tx, &policy).await?;
     let mut available = Vec::new();
@@ -141,8 +163,7 @@ async fn start(
     }
     let row = &available[0];
     let id: Uuid = row.try_get("", "id")?;
-    let locked_until: Option<DateTime<Utc>> = row.try_get("", "locked_until")?;
-    if locked_until.is_some_and(|at| at > Utc::now()) {
+    if auth_rate::locked(&tx, &state, peer, auth_rate::Proof::Credential(id)).await? {
         return Err(ApiError::Unauthorized);
     }
     let kind: String = row.try_get("", "kind")?;
@@ -189,7 +210,7 @@ async fn start(
         .json(json!({"step":step,"credential":id,"challenge":challenge})))
 }
 
-/// Server-held challenge and current credential material, fetched under a lock.
+/// Server-held challenge and current credential material, fetched under row locks.
 struct Challenge {
     hash: String,
     person: Uuid,
@@ -202,14 +223,19 @@ struct Challenge {
 }
 
 /// Require the Secure challenge cookie and check its account and credential again.
+/// `lock` takes the graph lock first; the password step reads without it and rechecks
+/// everything under the lock after its KDF.
 async fn challenge(
     tx: &DatabaseTransaction,
     request: &HttpRequest,
     state: &AppState,
     step: &str,
+    lock: bool,
 ) -> Result<Challenge, ApiError> {
     origin(request, state)?;
-    groups::lock_graph(tx).await?;
+    if lock {
+        groups::lock_graph(tx).await?;
+    }
     let token = request
         .cookie("__Host-dgp-login")
         .ok_or(ApiError::Unauthorized)?;
@@ -218,17 +244,45 @@ async fn challenge(
     }
     let hash = security::token_hash(token.value());
     let row = sql::one(tx, "SELECT a.person_id,a.credential_id,a.reauth_session,a.state,c.kind,c.material,c.last_totp_step FROM auth_challenge a JOIN credential c ON c.id=a.credential_id WHERE a.token_hash=$1 AND a.stage=$2 AND a.expires_at>now() AND c.revoked_at IS NULL AND (c.locked_until IS NULL OR c.locked_until<=now()) FOR UPDATE OF a,c", vec![hash.clone().into(),step.into()]).await?.ok_or(ApiError::Unauthorized)?;
-    let person = row.try_get("", "person_id")?;
-    crate::observability::mark(request, tx, &state.origin, person).await;
-    credentials::live_person(tx, person).await?;
-    let kind: String = row.try_get("", "kind")?;
-    let policy = groups::effective_policy(tx, person).await?;
-    let trust = crate::attestation::trust(tx, &policy).await?;
-    if !crate::attestation::permitted(&kind, &row.try_get("", "material")?, &policy, &trust) {
+    let attempt = Challenge {
+        hash,
+        person: row.try_get("", "person_id")?,
+        credential: row.try_get("", "credential_id")?,
+        reauth: row.try_get("", "reauth_session")?,
+        state: row.try_get("", "state")?,
+        material: row.try_get("", "material")?,
+        kind: row.try_get("", "kind")?,
+        last_totp: row.try_get("", "last_totp_step")?,
+    };
+    crate::observability::mark(request, tx, &state.origin, attempt.person).await;
+    if auth_rate::locked(
+        tx,
+        state,
+        peer(request),
+        auth_rate::Proof::Credential(attempt.credential),
+    )
+    .await?
+    {
         return Err(ApiError::Unauthorized);
     }
-    let reauth: Option<Uuid> = row.try_get("", "reauth_session")?;
-    if let Some(session) = reauth {
+    admissible(tx, request, state, &attempt).await?;
+    Ok(attempt)
+}
+
+/// Recheck the live account, credential policy and any session bound for step-up.
+async fn admissible(
+    tx: &DatabaseTransaction,
+    request: &HttpRequest,
+    state: &AppState,
+    attempt: &Challenge,
+) -> Result<(), ApiError> {
+    credentials::live_person(tx, attempt.person).await?;
+    let policy = groups::effective_policy(tx, attempt.person).await?;
+    let trust = crate::attestation::trust(tx, &policy).await?;
+    if !crate::attestation::permitted(&attempt.kind, &attempt.material, &policy, &trust) {
+        return Err(ApiError::Unauthorized);
+    }
+    if let Some(session) = attempt.reauth {
         let row = sql::one(
             tx,
             "SELECT token_hash FROM user_session WHERE id=$1",
@@ -245,21 +299,27 @@ async fn challenge(
         }
         Operator::Session(session_hash).access(tx).await?;
     }
-    Ok(Challenge {
-        hash,
-        person,
-        credential: row.try_get("", "credential_id")?,
-        reauth,
-        state: row.try_get("", "state")?,
-        material: row.try_get("", "material")?,
-        kind,
-        last_totp: row.try_get("", "last_totp_step")?,
-    })
+    Ok(())
 }
 
-/// Persist a short credential-local delay, and consume the failed attempt.
-async fn fail(tx: DatabaseTransaction, attempt: Challenge) -> Result<HttpResponse, ApiError> {
-    sql::exec(&tx, "UPDATE credential SET failures=LEAST(failures+1,20),locked_until=now()+interval '2 seconds' WHERE id=$1", vec![attempt.credential.into()]).await?;
+/// Escalate this peer's hold, and consume the attempt. `second_factor` marks a wrong
+/// TOTP or recovery code submitted with the correct password, which also escalates the
+/// account-wide hold.
+async fn fail(
+    tx: DatabaseTransaction,
+    request: &HttpRequest,
+    state: &AppState,
+    attempt: Challenge,
+    second_factor: bool,
+) -> Result<HttpResponse, ApiError> {
+    auth_rate::fail(
+        &tx,
+        state,
+        peer(request),
+        auth_rate::Proof::Credential(attempt.credential),
+        second_factor,
+    )
+    .await?;
     sql::exec(
         &tx,
         "DELETE FROM auth_challenge WHERE token_hash=$1",
@@ -285,32 +345,41 @@ struct Factor {
 }
 
 /// Consume the exact TOTP time step or recovery digest atomically before continuing.
+///
+/// Every code advances to the password step and the outcome is only applied there, so
+/// this response is no oracle for the code, and only a caller who also knows the
+/// password can escalate the account-wide hold.
 async fn second_factor(
     request: HttpRequest,
     state: web::Data<AppState>,
     input: web::Json<Factor>,
 ) -> Result<HttpResponse, ApiError> {
     let tx = state.db.begin().await?;
-    let attempt = challenge(&tx, &request, &state, "totp").await?;
-    if input.code.len() > 128 {
-        return fail(tx, attempt).await;
-    }
-    let mut mfa: Mfa = state.secrets.open(
-        "mfa",
+    let attempt = challenge(&tx, &request, &state, "totp", true).await?;
+    let mut mfa = Mfa::open(
+        &state.secrets,
+        attempt.credential,
         attempt.material.as_str().ok_or(ApiError::Unavailable)?,
     )?;
-    let step = credentials::totp(&mfa.secret)?.check_current(&input.code);
-    if let Some(step) = step.filter(|step| *step as i64 > attempt.last_totp) {
+    // An oversized code is treated as wrong; the empty code matches nothing.
+    let code = if input.code.len() <= 128 {
+        input.code.as_str()
+    } else {
+        ""
+    };
+    let step = credentials::totp(&mfa.secret)?.check_current(code);
+    let proved = if let Some(step) = step.filter(|step| *step as i64 > attempt.last_totp) {
         sql::exec(
             &tx,
             "UPDATE credential SET last_totp_step=$2 WHERE id=$1",
             vec![attempt.credential.into(), (step as i64).into()],
         )
         .await?;
+        true
     } else if let Some(index) = mfa
         .recovery
         .iter()
-        .position(|hash| hash == &security::token_hash(&input.code))
+        .position(|hash| hash == &security::token_hash(code))
     {
         mfa.recovery.remove(index);
         // A proven one-time code may consume recovery material even when enrollment
@@ -326,14 +395,15 @@ async fn second_factor(
             "UPDATE credential SET material=$2 WHERE id=$1",
             vec![
                 attempt.credential.into(),
-                json!(state.secrets.seal("mfa", &mfa)?).into(),
+                json!(mfa.seal(&state.secrets, attempt.credential)?).into(),
             ],
         )
         .await?;
+        true
     } else {
-        return fail(tx, attempt).await;
-    }
-    sql::exec(&tx, "UPDATE auth_challenge SET stage='password',expires_at=LEAST(expires_at,now()+interval '60 seconds') WHERE token_hash=$1", vec![attempt.hash.into()]).await?;
+        false
+    };
+    sql::exec(&tx, "UPDATE auth_challenge SET stage='password',state=$2,expires_at=LEAST(expires_at,now()+interval '60 seconds') WHERE token_hash=$1", vec![attempt.hash.into(),json!({"second_factor":proved}).into()]).await?;
     tx.commit().await?;
     Ok(HttpResponse::Ok().json(json!({"step":"password"})))
 }
@@ -346,41 +416,94 @@ struct Password {
 }
 
 /// Verify only the server-selected credential path, preserving its actual assurance.
+///
+/// The password KDF runs without the graph lock. The challenge is consumed first, so
+/// concurrent requests cannot multiply its cost; afterwards the credential, account,
+/// policy, holds and any step-up session are rechecked under the lock before writing.
 async fn password(
     request: HttpRequest,
     state: web::Data<AppState>,
     input: web::Json<Password>,
 ) -> Result<HttpResponse, ApiError> {
-    let tx = state.db.begin().await?;
-    let attempt = challenge(&tx, &request, &state, "password").await?;
-    if input.password.chars().count() > 128 {
-        return fail(tx, attempt).await;
-    }
-    let valid = match attempt.kind.as_str() {
-        "mfa" => {
-            let mfa: Mfa = state.secrets.open(
-                "mfa",
-                attempt.material.as_str().ok_or(ApiError::Unavailable)?,
-            )?;
-            security::verify_password(input.password.clone(), mfa.password).await?
-        }
-        "password" => {
-            credentials::legacy::verify(
-                &tx,
-                &state,
-                attempt.person,
-                attempt.credential,
-                &attempt.material,
-                input.password.clone(),
-            )
-            .await?
-        }
-        _ => false,
+    let attempt = {
+        let tx = state.db.begin().await?;
+        let attempt = challenge(&tx, &request, &state, "password", false).await?;
+        sql::exec(
+            &tx,
+            "DELETE FROM auth_challenge WHERE token_hash=$1",
+            vec![attempt.hash.clone().into()],
+        )
+        .await?;
+        tx.commit().await?;
+        attempt
     };
-    if !valid {
-        return fail(tx, attempt).await;
+    let verdict = if input.password.chars().count() > 128 {
+        Verdict::Invalid
+    } else {
+        match attempt.kind.as_str() {
+            "mfa" => {
+                let mfa = Mfa::open(
+                    &state.secrets,
+                    attempt.credential,
+                    attempt.material.as_str().ok_or(ApiError::Unavailable)?,
+                )?;
+                if security::verify_password(input.password.clone(), mfa.password).await? {
+                    Verdict::Valid(None)
+                } else {
+                    Verdict::Invalid
+                }
+            }
+            "password" => {
+                credentials::legacy::check(
+                    &state,
+                    attempt.credential,
+                    &attempt.material,
+                    input.password.clone(),
+                )
+                .await?
+            }
+            _ => Verdict::Invalid,
+        }
+    };
+    let tx = state.db.begin().await?;
+    groups::lock_graph(&tx).await?;
+    // Any change to the verified credential since it was read voids this proof.
+    let current = sql::one(
+        &tx,
+        "SELECT kind,material FROM credential WHERE id=$1 AND person_id=$2 AND revoked_at IS NULL FOR UPDATE",
+        vec![attempt.credential.into(), attempt.person.into()],
+    )
+    .await?
+    .ok_or(ApiError::Unauthorized)?;
+    if current.try_get::<String>("", "kind")? != attempt.kind
+        || current.try_get::<Value>("", "material")? != attempt.material
+    {
+        return Err(ApiError::Unauthorized);
     }
-    success(tx, &state, attempt).await
+    // MFA succeeds only with both factors; the TOTP step recorded its outcome.
+    let second = attempt.kind != "mfa" || attempt.state["second_factor"] == json!(true);
+    let upgrade = match verdict {
+        Verdict::Invalid => return fail(tx, &request, &state, attempt, false).await,
+        Verdict::Valid(_) if !second => return fail(tx, &request, &state, attempt, true).await,
+        Verdict::Valid(upgrade) => upgrade,
+    };
+    // A hold set by a concurrent failure also blocks a correct guess.
+    if auth_rate::locked(
+        &tx,
+        &state,
+        peer(&request),
+        auth_rate::Proof::Credential(attempt.credential),
+    )
+    .await?
+    {
+        return Err(ApiError::Unauthorized);
+    }
+    admissible(&tx, &request, &state, &attempt).await?;
+    if let Some(sealed) = upgrade {
+        credentials::legacy::upgrade(&tx, attempt.person, attempt.credential, sealed).await?;
+    }
+    let bearer = bearer_client(&request);
+    success(tx, &state, attempt, bearer).await
 }
 
 /// Verify the stored server challenge and update authenticator counter/backup state.
@@ -390,7 +513,7 @@ async fn passkey(
     input: web::Json<PublicKeyCredential>,
 ) -> Result<HttpResponse, ApiError> {
     let tx = state.db.begin().await?;
-    let attempt = challenge(&tx, &request, &state, "passkey").await?;
+    let attempt = challenge(&tx, &request, &state, "passkey", true).await?;
     let material = if attempt.kind == "attested_passkey" {
         let auth: AttestedPasskeyAuthentication =
             serde_json::from_value(attempt.state.clone()).map_err(|_| ApiError::Unavailable)?;
@@ -399,12 +522,12 @@ async fn passkey(
             .finish_attested_passkey_authentication(&input, &auth)
         {
             Ok(result) => result,
-            Err(_) => return fail(tx, attempt).await,
+            Err(_) => return fail(tx, &request, &state, attempt, false).await,
         };
         let mut key: AttestedPasskey =
             serde_json::from_value(attempt.material.clone()).map_err(|_| ApiError::Unavailable)?;
         if key.update_credential(&result).is_none() {
-            return fail(tx, attempt).await;
+            return fail(tx, &request, &state, attempt, false).await;
         }
         json!(key)
     } else {
@@ -412,12 +535,12 @@ async fn passkey(
             serde_json::from_value(attempt.state.clone()).map_err(|_| ApiError::Unavailable)?;
         let result = match state.webauthn.finish_passkey_authentication(&input, &auth) {
             Ok(result) => result,
-            Err(_) => return fail(tx, attempt).await,
+            Err(_) => return fail(tx, &request, &state, attempt, false).await,
         };
         let mut key: Passkey =
             serde_json::from_value(attempt.material.clone()).map_err(|_| ApiError::Unavailable)?;
         if key.update_credential(&result).is_none() {
-            return fail(tx, attempt).await;
+            return fail(tx, &request, &state, attempt, false).await;
         }
         json!(key)
     };
@@ -434,7 +557,8 @@ async fn passkey(
         vec![attempt.credential.into(), material.into()],
     )
     .await?;
-    success(tx, &state, attempt).await
+    let bearer = bearer_client(&request);
+    success(tx, &state, attempt, bearer).await
 }
 
 /// Complete exactly one challenge; initial sessions are read-only, step-up is bounded.
@@ -442,6 +566,7 @@ async fn success(
     tx: DatabaseTransaction,
     state: &AppState,
     attempt: Challenge,
+    bearer: bool,
 ) -> Result<HttpResponse, ApiError> {
     let policy = groups::effective_policy(&tx, attempt.person).await?;
     let trust = crate::attestation::trust(&tx, &policy).await?;
@@ -480,7 +605,11 @@ async fn success(
             token.clone(),
             policy.auth_expiry.into(),
         ));
-        json!({"session":id,"token":token,"expires_at":expires,"writable":false})
+        let mut result = json!({"session":id,"expires_at":expires,"writable":false});
+        if bearer {
+            result["token"] = json!(token);
+        }
+        result
     };
     credentials::event(
         &tx,
@@ -604,6 +733,19 @@ async fn complete_bootstrap(
         vec![],
     )
     .await?;
+    // Outstanding provisioning invitations and edits must not outlive bootstrap.
+    sql::exec(
+        &tx,
+        "DELETE FROM credential_update WHERE actor='bootstrap'",
+        vec![],
+    )
+    .await?;
+    sql::exec(
+        &tx,
+        "DELETE FROM credential_reset WHERE actor='bootstrap' AND consumed_at IS NULL",
+        vec![],
+    )
+    .await?;
     tx.commit().await?;
     Ok(HttpResponse::NoContent().finish())
 }
@@ -632,6 +774,7 @@ pub(crate) async fn complete_federation(
             kind: "federated".into(),
             last_totp: -1,
         },
+        false,
     )
     .await
 }

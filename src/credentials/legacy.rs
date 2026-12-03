@@ -18,15 +18,23 @@ pub(super) struct Import {
 }
 
 /// Require an elevated people administrator even when importing for oneself.
+/// Importing sets credential material directly, so like authenticated credential
+/// edits it is never available to machine tokens, and it respects silo boundaries.
 pub(super) async fn import(
     actor: Operator,
     state: web::Data<AppState>,
     person: web::Path<Uuid>,
     input: web::Json<Import>,
 ) -> Result<HttpResponse, ApiError> {
+    if matches!(actor, Operator::Service(_)) {
+        return Err(ApiError::Forbidden);
+    }
     let tx = state.db.begin().await?;
     groups::lock_graph(&tx).await?;
-    actor.access(&tx).await?.write("idm_people_admins")?;
+    actor
+        .credential_write(&tx, *person, false)
+        .await?
+        .write("idm_people_admins")?;
     let id = store(&tx, &state, *person, &input.hash).await?;
     tx.commit().await?;
     Ok(HttpResponse::Ok().json(json!({"credential":id,"kind":"password"})))
@@ -113,50 +121,58 @@ pub(crate) async fn invalidate(tx: &DatabaseTransaction, id: Uuid) -> Result<(),
     Ok(())
 }
 
-/// Verify with bounded legacy work, then retain credential identity and password age.
-pub(crate) async fn verify(
-    tx: &DatabaseTransaction,
+/// Verify with bounded legacy work; callers hold no database lock while it runs.
+/// A legacy hash that verifies is resealed as Argon2id for [`upgrade`].
+pub(crate) async fn check(
     state: &AppState,
-    person: Uuid,
     id: Uuid,
     material: &Value,
     password: String,
-) -> Result<bool, ApiError> {
+) -> Result<crate::auth_rate::Verdict, ApiError> {
     let current: Material = state.secrets.open(
         &format!("primary-password:{id}"),
         material.as_str().ok_or(ApiError::Unavailable)?,
     )?;
     let upgrade = current.password.needs_upgrade();
     if !security::verify_password(password.clone(), current.password).await? {
-        return Ok(false);
+        return Ok(crate::auth_rate::Verdict::Invalid);
     }
-    if upgrade {
+    let sealed = if upgrade {
         let material = Material {
             password: security::hash_password(password).await?,
         };
-        sql::exec(
-            tx,
-            "SELECT set_config('dgp.verified_credential',$1,true)",
-            vec![id.to_string().into()],
+        Some(
+            state
+                .secrets
+                .seal(&format!("primary-password:{id}"), &material)?,
         )
-        .await?;
-        sql::exec(
-            tx,
-            "UPDATE credential SET material=$2 WHERE id=$1",
-            vec![
-                id.into(),
-                json!(
-                    state
-                        .secrets
-                        .seal(&format!("primary-password:{id}"), &material)?
-                )
-                .into(),
-            ],
-        )
-        .await?;
-        event(tx, person, Some(id), "credential.password_upgraded").await?;
-    }
-    Ok(true)
+    } else {
+        None
+    };
+    Ok(crate::auth_rate::Verdict::Valid(sealed))
+}
+
+/// Store a proved upgrade, retaining credential identity and password age. The caller
+/// has rechecked, under lock, that the verified material is still current.
+pub(crate) async fn upgrade(
+    tx: &DatabaseTransaction,
+    person: Uuid,
+    id: Uuid,
+    sealed: String,
+) -> Result<(), ApiError> {
+    sql::exec(
+        tx,
+        "SELECT set_config('dgp.verified_credential',$1,true)",
+        vec![id.to_string().into()],
+    )
+    .await?;
+    sql::exec(
+        tx,
+        "UPDATE credential SET material=$2 WHERE id=$1",
+        vec![id.into(), json!(sealed).into()],
+    )
+    .await?;
+    event(tx, person, Some(id), "credential.password_upgraded").await
 }
 
 /// A source may retire its imported password without touching locally yielded passkeys.

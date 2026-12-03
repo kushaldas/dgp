@@ -298,15 +298,38 @@ async fn entry<C: ConnectionTrait>(db: &C, id: Uuid) -> Result<(schema::Kind, En
     };
     Ok((kind, value))
 }
+/// Reject callers holding no grant on the entry before they contend for the graph lock.
+/// Not authoritative: callers repeat the check under the lock.
+async fn precheck(
+    tx: &DatabaseTransaction,
+    actor: &Operator,
+    id: Uuid,
+    write: bool,
+) -> Result<(), ApiError> {
+    let access = actor.access(tx).await?;
+    if write && !access.writable {
+        return Err(ApiError::Forbidden);
+    }
+    let (kind, _) = entry(tx, id).await?;
+    let catalog = schema::Catalog::load(tx).await?;
+    if !permissions::grants(tx, &access, id, kind, &catalog)
+        .await?
+        .any()
+    {
+        return Err(ApiError::Forbidden);
+    }
+    Ok(())
+}
 async fn read_entry(
     actor: Operator,
     state: web::Data<AppState>,
     id: web::Path<Uuid>,
 ) -> Result<HttpResponse, ApiError> {
-    // Share serialization with writes so the projection cannot mix an old grant
-    // with values committed after that grant was withdrawn.
     let tx = state.db.begin().await?;
-    groups::lock_graph(&tx).await?;
+    precheck(&tx, &actor, *id, false).await?;
+    // Share serialization with writes so the projection cannot mix an old grant
+    // with values committed after that grant was withdrawn. Readers share the lock.
+    groups::lock_graph_shared(&tx).await?;
     let access = actor.access(&tx).await?;
     let (kind, value) = entry(&tx, *id).await?;
     let catalog = schema::Catalog::load(&tx).await?;
@@ -326,6 +349,32 @@ struct Patch {
     #[serde(default)]
     attributes: BTreeMap<String, Value>,
 }
+/// Attributes a class change drops must be readable and writable by the caller, and
+/// newly required ones readable; otherwise validation would act as an existence oracle.
+fn class_change_visible(
+    catalog: &schema::Catalog,
+    old: &BTreeSet<String>,
+    new: &BTreeSet<String>,
+    grants: &permissions::Grants,
+) -> bool {
+    let collect = |classes: &BTreeSet<String>| {
+        let mut allowed = BTreeSet::new();
+        let mut required = BTreeSet::new();
+        for class in classes.iter().filter_map(|name| catalog.classes.get(name)) {
+            allowed.extend(class.attributes.iter().cloned());
+            required.extend(class.required.iter().cloned());
+        }
+        (allowed, required)
+    };
+    let (old_allowed, old_required) = collect(old);
+    let (new_allowed, new_required) = collect(new);
+    old_allowed
+        .difference(&new_allowed)
+        .all(|name| grants.read.contains(name) && grants.write.contains(name))
+        && new_required
+            .difference(&old_required)
+            .all(|name| grants.read.contains(name))
+}
 async fn patch_entry(
     actor: Operator,
     state: web::Data<AppState>,
@@ -333,6 +382,9 @@ async fn patch_entry(
     input: web::Json<Patch>,
 ) -> Result<HttpResponse, ApiError> {
     let tx = state.db.begin().await?;
+    precheck(&tx, &actor, *id, true).await?;
+    // Authorization is decided again under the lock; the precheck only keeps callers
+    // without any grant from queueing on it.
     groups::lock_graph(&tx).await?;
     let access = actor.access(&tx).await?;
     if !access.writable {
@@ -360,6 +412,12 @@ async fn patch_entry(
         return Err(ApiError::Invalid("supply classes or attribute changes"));
     }
     if let Some(classes) = &input.classes {
+        // Whether a class change validates may depend on stored values of attributes
+        // the caller cannot see. Decide from definitions and grants alone, so a
+        // rejection never reveals that a hidden value exists.
+        if !class_change_visible(&catalog, &value.classes, classes, &grants) {
+            return Err(ApiError::Forbidden);
+        }
         value.classes = classes.clone();
     }
     for (name, item) in &input.attributes {
@@ -410,4 +468,56 @@ pub async fn inspect<C: ConnectionTrait>(db: &C) -> Result<BTreeMap<String, Valu
         result.insert(name.clone(),json!({"type":"object","additionalProperties":false,"description":class.description,"properties":properties,"required":class.required,"x-dgp-base":class.base,"x-dgp-auxiliary":true}));
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(values: &[&str]) -> BTreeSet<String> {
+        values.iter().map(|v| (*v).to_owned()).collect()
+    }
+
+    #[test]
+    fn class_changes_depend_only_on_visible_attributes() {
+        let class = |attributes: &[&str], required: &[&str]| schema::Class {
+            description: String::new(),
+            base: schema::Kind::Person,
+            attributes: names(attributes),
+            required: names(required),
+        };
+        let catalog = schema::Catalog {
+            attributes: BTreeMap::new(),
+            classes: [
+                ("employee".to_owned(), class(&["team", "cost"], &["team"])),
+                ("badge".to_owned(), class(&["team", "cost"], &["cost"])),
+            ]
+            .into(),
+        };
+        let grants = |read: &[&str], write: &[&str]| permissions::Grants {
+            read: names(read),
+            write: names(write),
+            assign_classes: true,
+        };
+        let (with, without) = (names(&["employee"]), names(&[]));
+        let partial = grants(&["team"], &["team"]);
+        let full = grants(&["team", "cost"], &["team", "cost"]);
+        assert!(!class_change_visible(&catalog, &with, &without, &partial));
+        assert!(class_change_visible(&catalog, &with, &without, &full));
+        assert!(class_change_visible(&catalog, &without, &with, &partial));
+        // A newly required hidden attribute could already be stored.
+        assert!(!class_change_visible(
+            &catalog,
+            &with,
+            &names(&["badge"]),
+            &partial
+        ));
+        assert!(class_change_visible(
+            &catalog,
+            &with,
+            &names(&["employee", "badge"]),
+            &full
+        ));
+        assert!(class_change_visible(&catalog, &with, &with, &partial));
+    }
 }

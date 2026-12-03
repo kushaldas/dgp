@@ -11,7 +11,7 @@ cleanup() {
     trap - EXIT INT TERM
     if [ "$result" -ne 0 ]; then docker compose logs --tail=80 app migrate db; fi
     docker compose --profile test down --remove-orphans
-    docker volume rm dgp-freebsd-test_postgres dgp-freebsd-test_secrets dgp-freebsd-test_valkey >/dev/null 2>&1 || true
+    docker volume rm dgp-freebsd-test_postgres dgp-freebsd-test_secrets dgp-freebsd-test_valkey dgp-freebsd-test_dev-ca dgp-freebsd-test_telemetry-secrets dgp-freebsd-test_valkey-secrets >/dev/null 2>&1 || true
     exit "$result"
 }
 trap cleanup EXIT INT TERM

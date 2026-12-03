@@ -5,6 +5,8 @@ cd "$(dirname "$0")/.."
 export COMPOSE_PROJECT_NAME=dgp-ui-test
 export DGP_TEST_URL=https://app.test:8443
 export DGP_ORIGIN=$DGP_TEST_URL
+# Fixture trust anchors and upstream providers run on the private Compose network.
+export DGP_OUTBOUND_ALLOW_PRIVATE_NETWORKS=true
 export DGP_PORT=${DGP_TEST_PORT:-18443}
 export DGP_LDAP_PORT=${DGP_TEST_LDAP_PORT:-13636}
 DGP_ENTRY_MIGRATIONS=$(mktemp -d /tmp/dgp-ui-tests.XXXXXX)
@@ -15,7 +17,7 @@ cleanup() {
     trap - EXIT INT TERM
     if [ "$result" -ne 0 ]; then docker compose logs --tail=80 app migrate db; fi
     docker compose --profile test down --remove-orphans
-    docker volume rm dgp-ui-test_postgres dgp-ui-test_secrets dgp-ui-test_valkey >/dev/null 2>&1 || true
+    docker volume rm dgp-ui-test_postgres dgp-ui-test_secrets dgp-ui-test_valkey dgp-ui-test_dev-ca dgp-ui-test_telemetry-secrets dgp-ui-test_valkey-secrets >/dev/null 2>&1 || true
     rm -rf "$DGP_ENTRY_MIGRATIONS"
     exit "$result"
 }

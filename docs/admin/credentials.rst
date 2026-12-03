@@ -18,7 +18,9 @@ an unused email capability, including an edit already started from it.
 
 People administrators, onboarding operators and service-desk roles have the
 implemented reset permissions. Only people administrators may reset a protected
-high-privilege person. Source-owned credentials additionally require the relevant
+high-privilege person. Resetting a member of ``system_admins`` or ``idm_admins``
+requires membership of that silo; silo members can reset each other without a
+people-administration role (see :doc:`access-policy`). Source-owned credentials additionally require the relevant
 attribute to be yielded. Invitations do not sign a person in and are consumed
 atomically when their credential edit commits.
 
@@ -29,14 +31,29 @@ removal as an account-locking mechanism; expire the account instead.
 Soft locks and sessions
 -----------------------
 
-Failed authentication imposes a fixed two-second credential-local delay. Durable
-global, peer and peer/account buckets limit repeated ceremonies for one minute
-across HTTP and LDAP without creating a renewable victim-account lock. A support
-directory accepts 5,000 ceremonies globally, 1,000 from one peer and 20 for one
-peer/account pair per window; the larger peer budget accommodates shared gateways
-and NATs. A support operator can clear the short delay and diagnostic failure
-count through ``POST /api/v1/persons/{uuid}/softlock-reset``. The operation
-includes separate Unix soft locks and does not change passwords or bypass policy.
+Each failed password, TOTP, recovery-code or passkey proof (HTTP login, LDAP bind
+and Unix authentication alike) holds that credential for the failing peer only:
+2 seconds after the first consecutive failure, doubling with each further one up
+to 5 minutes. Other peers are unaffected, so a stranger cannot lock anyone out.
+
+For MFA credentials the TOTP or recovery-code step always continues to the password
+step, and both factors are judged together there; the response never reveals which
+one was wrong. A wrong code submitted with the correct password additionally holds
+the credential for every peer, on the same 2-second-doubling, 5-minute-capped
+schedule. This bounds online TOTP guessing against a known password however many
+addresses it uses, and can only be triggered by someone who holds the password.
+Successful authentication clears both holds. Per-peer holds expire from storage
+after an hour without failures.
+
+Durable buckets limit repeated ceremonies for one minute across HTTP and LDAP:
+1,000 from one peer and 20 for one peer/account pair. IPv6 peers are grouped by
+/64. The larger peer budget accommodates shared gateways and NATs. A domain-wide
+count of 5,000 per minute and 100 per minute against one account only log
+warnings; they never refuse authentication, so they cannot be used for lockout.
+
+A support operator can clear holds and the failure count through
+``POST /api/v1/persons/{uuid}/softlock-reset``. The operation includes separate
+Unix soft locks and does not change passwords or bypass policy.
 
 Deleting a credential invalidates its sessions. Replacing an MFA password revokes
 bound sessions and outstanding login challenges; renames and recovery-code
@@ -141,7 +158,8 @@ Use a separate, elevated people-administration operation for interactive migrati
 The endpoint is ``POST /api/v1/persons/{uuid}/credentials/import-password`` with
 write-only ``hash`` input. It creates or replaces one migration-only ``password``
 credential, preserving other MFA/passkeys. Self-service and help-desk reset rights
-alone do not permit hash imports. The accepted formats and work limits are the
+alone do not permit hash imports, service tokens cannot import, and the
+administration-silo boundary applies as for resets. The accepted formats and work limits are the
 same as machine imports; copied TPM-bound values remain unsupported.
 
 This is single-factor authentication. Its assurance stays ``any`` after an

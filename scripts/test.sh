@@ -6,6 +6,8 @@ cd "$(dirname "$0")/.."
 export COMPOSE_PROJECT_NAME=dgp-test
 export DGP_TEST_URL=https://app.test:8443
 export DGP_ORIGIN=$DGP_TEST_URL
+# Fixture trust anchors and upstream providers run on the private Compose network.
+export DGP_OUTBOUND_ALLOW_PRIVATE_NETWORKS=true
 export DGP_OTEL_EXPORTER_OTLP_ENDPOINT=https://telemetry:4317
 export DGP_OTEL_EXPORTER_OTLP_CERTIFICATE=/run/dgp/ca.crt
 export DGP_OTEL_EXPORTER_OTLP_HEADERS=x-dgp-telemetry-test=encoded%20header
@@ -21,11 +23,15 @@ cleanup() {
     trap - EXIT INT TERM
     if [ "$result" -ne 0 ]; then docker compose logs --tail=80 app migrate db; fi
     docker compose --profile test down --remove-orphans
-    docker volume rm dgp-test_postgres dgp-test_secrets dgp-test_valkey >/dev/null 2>&1 || true
+    docker volume rm dgp-test_postgres dgp-test_secrets dgp-test_valkey dgp-test_dev-ca dgp-test_telemetry-secrets dgp-test_valkey-secrets >/dev/null 2>&1 || true
     rm -rf "$DGP_ENTRY_MIGRATIONS"
     exit "$result"
 }
 trap cleanup EXIT INT TERM
+# Valkey requires a password; read it inside the container, never on the host.
+valkey_cli() {
+    docker compose exec -T valkey sh -c 'valkey-cli --no-auth-warning -a "$(cat /run/dgp-valkey/password)" "$@"' valkey-cli "$@"
+}
 docker compose build init
 docker compose --profile test run --rm --no-deps checks
 # Tests copy the release tester binary, so the application image must exist first.
@@ -33,7 +39,7 @@ docker compose build app
 docker compose build tests home-tests unix-debian-tests unix-ubuntu-tests unix-fedora-tests unix-almalinux-tests
 docker compose up -d --wait app
 # Precreate only the collector's output file with its container UID.
-docker compose --profile test run --rm --no-deps --entrypoint sh tests -c 'touch /data/migrations.d/otel-traces.jsonl && chown 10001:10001 /data/migrations.d/otel-traces.jsonl'
+docker compose --profile test run --rm --no-deps --entrypoint sh tests -c 'touch /data/migrations.d/otel-traces.jsonl && chown 10002:10002 /data/migrations.d/otel-traces.jsonl'
 docker compose --profile test up -d telemetry
 docker compose --profile test run --rm --use-aliases tests
 docker compose --profile test run --rm home-tests
@@ -53,13 +59,13 @@ docker compose start valkey
 docker compose up -d --wait valkey app
 docker compose --profile test run --rm -e DGP_TEST_VALKEY_OUTAGE=recover tests
 # An acknowledged replay marker must survive an unclean process restart.
-[ "$(docker compose exec -T valkey valkey-cli --raw CONFIG GET appendfsync | tail -n 1)" = always ]
-[ "$(docker compose exec -T valkey valkey-cli SET dgp:test:durability 1 NX EX 120)" = OK ]
+[ "$(valkey_cli --raw CONFIG GET appendfsync | tail -n 1)" = always ]
+[ "$(valkey_cli SET dgp:test:durability 1 NX EX 120)" = OK ]
 docker compose kill -s KILL valkey
 docker compose start valkey
 docker compose up -d --wait valkey app
-[ "$(docker compose exec -T valkey valkey-cli GET dgp:test:durability)" = 1 ]
-docker compose exec -T valkey valkey-cli DEL dgp:test:durability >/dev/null
+[ "$(valkey_cli GET dgp:test:durability)" = 1 ]
+valkey_cli DEL dgp:test:durability >/dev/null
 # Exercise the packaged offline diagnostic against the same isolated database.
 docker compose run --rm migrate database verify
 docker compose run --rm migrate domain upgrade-check

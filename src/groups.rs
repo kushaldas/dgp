@@ -62,6 +62,14 @@ pub async fn lock_graph<C: ConnectionTrait>(db: &C) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Read-only paths that must not interleave with a graph mutation share the same lock.
+/// Readers do not serialize each other; they only wait for, and briefly delay, writers.
+pub async fn lock_graph_shared<C: ConnectionTrait>(db: &C) -> Result<(), ApiError> {
+    db.execute_unprepared("SELECT pg_advisory_xact_lock_shared(42674021)")
+        .await?;
+    Ok(())
+}
+
 /// A public identity reference; it never includes PII or credential material.
 #[derive(Debug, Serialize, FromQueryResult)]
 pub struct EntryRef {
@@ -80,6 +88,35 @@ pub async fn memberships<C: ConnectionTrait>(
 ) -> Result<Vec<EntryRef>, ApiError> {
     Ok(EntryRef::find_by_statement(Statement::from_sql_and_values(DbBackend::Postgres,
         "SELECT e.id AS uuid,e.name,e.kind FROM dgp_memberof($1) a JOIN directory_entry e ON e.id=a.id ORDER BY e.name", [subject.into()])).all(db).await?)
+}
+
+/// Whether an entry holds high-privilege authority, directly or through delegation.
+///
+/// Membership in a group that (transitively) manages an entry confers control of that
+/// entry: a group manager can join it, and a service owner can mint its tokens. Manager
+/// edges therefore propagate protection exactly like membership edges, so an ordinary
+/// owner group of a privileged service is itself protected.
+pub async fn privileged<C: ConnectionTrait>(db: &C, entry: Uuid) -> Result<bool, ApiError> {
+    let row = db
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "WITH RECURSIVE authority(id) AS (
+                SELECT id FROM (SELECT $1::uuid AS id UNION SELECT id FROM dgp_memberof($1)) seed
+                UNION
+                SELECT reach.id FROM authority a
+                JOIN (SELECT id,entry_managed_by FROM directory_group WHERE deleted_at IS NULL
+                      UNION ALL
+                      SELECT id,entry_managed_by FROM service_account WHERE deleted_at IS NULL) managed
+                  ON managed.entry_managed_by=a.id
+                CROSS JOIN LATERAL (SELECT managed.id UNION SELECT id FROM dgp_memberof(managed.id)) reach
+            )
+            SELECT EXISTS(SELECT 1 FROM authority a JOIN directory_group g ON g.id=a.id
+                WHERE g.name='idm_high_privilege' AND g.deleted_at IS NULL) AS privileged",
+            [entry.into()],
+        ))
+        .await?
+        .ok_or(ApiError::Unavailable)?;
+    Ok(row.try_get("", "privileged")?)
 }
 
 /// Resolve the policy using the same membership graph as authorization.
@@ -564,8 +601,19 @@ async fn save_policy(
     let tx = state.db.begin().await?;
     lock_graph(&tx).await?;
     let access = actor.access(&tx).await?;
-    access.write("idm_account_policy_admins")?;
     let current = locked(&tx, id, revision).await?;
+    // Policy can lock out or weaken every member, so protected groups keep the
+    // same access-control and silo boundary as their membership. A silo's own
+    // members set its policy, as they manage its membership.
+    match crate::auth::protected_group(&tx, &access, id, &current.name).await? {
+        crate::auth::Protection::OwnSilo if access.writable => {}
+        crate::auth::Protection::OwnSilo => return Err(ApiError::Forbidden),
+        crate::auth::Protection::Privileged => {
+            access.write("idm_account_policy_admins")?;
+            access.write("idm_access_control_admins")?;
+        }
+        crate::auth::Protection::Ordinary => access.write("idm_account_policy_admins")?,
+    }
     let mut model: entity::ActiveModel = current.into();
     model.policy = Set(policy.map(|p| serde_json::json!(p)));
     advance(&mut model, revision)?;

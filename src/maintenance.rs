@@ -59,6 +59,19 @@ pub async fn command(
             }
             println!("{{\"reindexed\":true}}");
         }
+        ["database", "prune"] => {
+            crate::config::require_current_schema(db).await?;
+            // Each pass deletes a bounded batch, so repeat until nothing expired remains.
+            let mut removed = 0;
+            loop {
+                let pass = crate::oidc::prune(db).await?;
+                removed += pass;
+                if pass == 0 {
+                    break;
+                }
+            }
+            println!("{}", json!({"pruned":true,"oauth_rows_removed":removed}));
+        }
         ["database", "vacuum"] => {
             crate::config::require_current_schema(db).await?;
             db.execute_unprepared("VACUUM (ANALYZE)").await?;
@@ -96,7 +109,7 @@ pub async fn command(
             );
         }
         _ => anyhow::bail!(
-            "usage: dgp [serve|migrate|database verify|database reindex|database vacuum|domain upgrade-check|domain rename --invalidate-passkeys]"
+            "usage: dgp [serve|migrate|database verify|database reindex|database prune|database vacuum|domain upgrade-check|domain rename --invalidate-passkeys]"
         ),
     }
     Ok(())

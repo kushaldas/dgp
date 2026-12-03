@@ -233,3 +233,21 @@ def test_sync_final_batch_graph_allows_edge_reversal(api, sync):
     assert result.status == 200, result.text()
     assert api.get('/api/v1/groups/' + a + '/members').json()['items'] == []
     assert api.get('/api/v1/groups/' + b + '/members').json()['items'][0]['uuid'] == a
+
+
+def test_sync_cannot_change_members_of_privileged_owner_group(api, sync):
+    from test_auth import grant
+    _, client, _ = sync
+    alice, mallory = user(), user()
+    owners = group([alice['data']['externalId']])
+    assert send(client, [alice, mallory, owners]).status == 200
+    gid = owners['data']['externalId']
+    machine = api.post('/api/v1/service-accounts', data={'name': 'machine_' + uuid4().hex, 'display_name': 'Owned by a source group', 'entry_managed_by': gid})
+    assert machine.status == 201, machine.text()
+    grant(api, {'uuid': machine.json()['uuid']}, 'idm_radius_servers')
+    # Unchanged membership still reconciles; adding a member would mint privileged tokens.
+    assert send(client, [owners]).status == 200
+    owners['data']['members'].append({'value': mallory['data']['externalId']})
+    assert send(client, [owners]).status == 403
+    members = api.get('/api/v1/groups/' + gid + '/members').json()['items']
+    assert [m['uuid'] for m in members] == [alice['data']['externalId']]

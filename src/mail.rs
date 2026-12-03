@@ -540,14 +540,16 @@ async fn signup_inner(
             display_name: candidate.display_name,
             mail: candidate.mail[0].clone(),
         };
-        let payload = state.secrets.seal("signup", &input)?;
+        // Bind the payload to its row, so a database writer cannot swap pending signups.
+        let hash = security::token_hash(&token);
+        let payload = state.secrets.seal(&format!("signup:{hash}"), &input)?;
         sql::exec(
             &tx,
             "DELETE FROM signup_pending WHERE expires_at<=now()",
             vec![],
         )
         .await?;
-        sql::exec(&tx,"INSERT INTO signup_pending(token_hash,payload,expires_at) VALUES($1,$2,now()+interval '1 hour')",vec![security::token_hash(&token).into(),payload.into()]).await?;
+        sql::exec(&tx,"INSERT INTO signup_pending(token_hash,payload,expires_at) VALUES($1,$2,now()+interval '1 hour')",vec![hash.into(),payload.into()]).await?;
         enqueue(&tx,state,"signup_verify_v1",Message {to:input.mail,subject:"Verify your new account".into(),body:format!("Open this link to verify your email and enroll credentials. It expires in one hour.\n\n{}/ui/signup#token={token}\n\nIf you did not request this, ignore this message.",state.origin)}).await?;
     }
     tx.commit().await?;
@@ -574,9 +576,12 @@ async fn verify_signup(
     }
     let hash = security::token_hash(&input.token);
     let row=sql::one(&tx,"SELECT payload FROM signup_pending WHERE token_hash=$1 AND consumed_at IS NULL AND expires_at>now() FOR UPDATE",vec![hash.clone().into()]).await?.ok_or(ApiError::Unauthorized)?;
+    // Payloads sealed before row binding used the bare purpose; they expire in an hour.
+    let payload: String = row.try_get("", "payload")?;
     let pending: Signup = state
         .secrets
-        .open("signup", &row.try_get::<String>("", "payload")?)?;
+        .open(&format!("signup:{hash}"), &payload)
+        .or_else(|_| state.secrets.open("signup", &payload))?;
     if !signup_available(&tx, &pending.name, &pending.mail).await? {
         return Err(ApiError::Conflict);
     }

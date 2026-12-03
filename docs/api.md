@@ -129,11 +129,16 @@ and mail additionally permits the mail-reader roles. Search output obeys account
 or `passkey` with a browser WebAuthn request. The client must retain the Secure
 `__Host-dgp-login` cookie throughout the exchange.
 
-- `POST /auth/totp`: `{"code":"..."}` consumes a TOTP step or recovery code.
+- `POST /auth/totp`: `{"code":"..."}` consumes a TOTP step or recovery code. It
+  always answers `{"step":"password"}`; the code is judged together with the
+  password, which fails if either factor is wrong.
 - `POST /auth/password`: `{"password":"..."}` is accepted only after that proof.
 - `POST /auth/passkey`: browser PublicKeyCredential assertion JSON.
-- Successful initial authentication returns `session`, `token`, `expires_at`, and
-  `writable:false`, and sets `__Host-dgp-session`. Reauthentication requires the
+- Successful initial authentication returns `session`, `expires_at`, and
+  `writable:false`, and sets `__Host-dgp-session`. The bearer `token` is also in the
+  body only for non-browser clients: a request carrying `Origin` or
+  `Sec-Fetch-Mode` (which browsers always send and scripts cannot remove) gets the
+  HttpOnly cookie alone. Reauthentication requires the
   original session and credential and returns a bounded write window.
 - `GET /auth/session` reports the current subject, credential, roles and policy.
 - `POST /auth/logout` revokes the current session, even when read-only.
@@ -267,8 +272,9 @@ Set `DGP_CSS_OVERRIDE` to a mounted local CSS file (at most 64 KiB) to override 
 portal stylesheet. The default remains a simple white design.
 
 Offline server commands: `dgp database verify`, `dgp domain upgrade-check`,
-`dgp database reindex`, `dgp database vacuum`, and
-`dgp domain rename --invalidate-passkeys`. Run reindex/vacuum/rename during the
+`dgp database reindex`, `dgp database vacuum`, `dgp database prune`, and
+`dgp domain rename --invalidate-passkeys`. `database prune` deletes expired OAuth
+state and is safe while the application runs. Run reindex/vacuum/rename during the
 planned maintenance window with the application stopped. Rename uses the newly
 configured `DGP_ORIGIN`, revokes passkeys and sessions, and requires re-enrollment.
 

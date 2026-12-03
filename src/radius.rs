@@ -249,7 +249,9 @@ async fn authorize(
     } else {
         &entry
     };
-    let row=sql::one(&tx,"SELECT p.id,s.material FROM person p JOIN radius_secret s ON s.person_id=p.id WHERE (p.name=$1 OR p.id::text=$1) AND p.deleted_at IS NULL AND (p.valid_from IS NULL OR p.valid_from<=now()) AND (p.expires_at IS NULL OR p.expires_at>now())",vec![entry.to_ascii_lowercase().into()]).await?.ok_or(ApiError::NotFound)?;
+    let entry = entry.to_ascii_lowercase();
+    let (column, value) = crate::domain::EntrySelector::parse(&entry).bind("p.id", "p.name", None);
+    let row=sql::one(&tx,&format!("SELECT p.id,s.material FROM person p JOIN radius_secret s ON s.person_id=p.id WHERE {column}=$1 AND p.deleted_at IS NULL AND (p.valid_from IS NULL OR p.valid_from<=now()) AND (p.expires_at IS NULL OR p.expires_at>now())"),vec![value]).await?.ok_or(ApiError::NotFound)?;
     let id: Uuid = row.try_get("", "id")?;
     let secret: String = state.secrets.open(
         &format!("radius:{id}"),

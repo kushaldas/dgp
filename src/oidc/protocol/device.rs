@@ -72,6 +72,21 @@ pub(super) async fn authorize(
 ) -> Result<HttpResponse, Error> {
     let form = pairs(&body)?;
     let name = client_hint(&http, &form)?;
+    // Authenticate before the graph lock, then re-read and re-authenticate the
+    // registration under it so a concurrent edit cannot be bypassed.
+    {
+        let app = application(&state.db, &state, &name)
+            .await
+            .map_err(|_| OAuthError::invalid_client("unknown client"))?;
+        let (provider, _) = provider(&state.db, &state, &app).await?;
+        provider
+            .authenticate_client(
+                &form,
+                auth_header(&http)?,
+                &provider.metadata.token_endpoint,
+            )
+            .await?;
+    }
     let tx = state.db.begin().await?;
     groups::lock_graph(&tx).await?;
     let app = application(&tx, &state, &name)

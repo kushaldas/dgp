@@ -6,8 +6,8 @@ receivers:
         endpoint: 0.0.0.0:4317
         include_metadata: true
         tls:
-          cert_file: /run/dgp/server.crt
-          key_file: /run/dgp/server.key
+          cert_file: /run/dgp-telemetry/telemetry.crt
+          key_file: /run/dgp-telemetry/telemetry.key
 processors:
   attributes/test_header:
     actions:

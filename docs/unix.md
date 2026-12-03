@@ -62,7 +62,9 @@ The cached helper requires a valid POSIX identity and an allowed login group.
 `dgp-authorized-keys --direct demo_user` instead fetches the active account's keys
 over verified HTTPS and has no cache. Use PAM account authorization to apply host
 login policy in either mode. A service token with `idm_unix_authentication_read`
-can replace anonymous reads when that account has been expired.
+can replace anonymous reads when that account has been expired. The token file
+must be a regular file owned by the reading user (root for the daemon, the
+`AuthorizedKeysCommandUser` for `--direct`) with mode 0600; other files are refused.
 
 The cache encrypts every record with AES-256-GCM using a private local
 key, binds records to the exact origin and record identity, and stores only scrypt

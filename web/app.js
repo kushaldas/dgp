@@ -219,7 +219,11 @@ async function processOAuth(result) {
   if (result.login_required) { oauthFlow=result.flow; $('login-submit').disabled=false; show('signin'); inform('Sign in to continue to the application.'); return; }
   if (result.consent_required) {
     oauthFlow=null; consentFlow=result.flow; show('oauth-consent');
-    $('oauth-application').textContent=result.application; $('oauth-client-id').textContent=result.client_id; $('oauth-scopes').replaceChildren(...result.scopes.map(scope => { const item=document.createElement('li'); item.textContent=scope; return item; }));
+    // A federated RP is named by its own signed metadata and identified by its
+    // entity ID; never present it under the local template's display name.
+    $('oauth-application').textContent=result.federated ? (result.client_name || result.client_id) : result.application; $('oauth-client-id').textContent=result.client_id;
+    $('oauth-federation').hidden=!result.federated; $('oauth-federation-op').textContent=result.application;
+    $('oauth-scopes').replaceChildren(...result.scopes.map(scope => { const item=document.createElement('li'); item.textContent=scope; return item; }));
   }
 }
 $('oauth-approve').onclick=action(async()=>processOAuth(await oauthRequest('/consent',{flow:consentFlow,approve:true})));

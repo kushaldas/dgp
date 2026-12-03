@@ -39,7 +39,9 @@ Applications
 
 The applications view lists launch links currently authorized by your groups.
 An application may ask you to approve its scopes on a consent page. Check its
-identity and requested access before approving. Declining returns an access-denied
+identity and requested access before approving. If the page says the application
+is not registered in this directory, a federation authority admitted it: the name
+shown is the one it gave for itself, so check its address carefully. Declining returns an access-denied
 result to the application. Application membership and directory-session validity
 continue to govern tokens after consent.
 

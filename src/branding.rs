@@ -50,6 +50,7 @@ pub fn validate(bytes: &[u8]) -> Result<&'static str, ApiError> {
 }
 
 /// Permit static SVG artwork while rejecting scripts, external references and XML entities.
+/// `<use>` is excluded: nested references multiply render cost on every portal page.
 fn validate_svg(bytes: &[u8]) -> Result<(), ApiError> {
     let text =
         std::str::from_utf8(bytes).map_err(|_| ApiError::Invalid("invalid image encoding"))?;
@@ -128,7 +129,6 @@ fn validate_svg(bytes: &[u8]) -> Result<(), ApiError> {
                     | "desc"
                     | "text"
                     | "tspan"
-                    | "use"
             )
         {
             return Err(ApiError::Invalid(
@@ -149,19 +149,43 @@ fn validate_svg(bytes: &[u8]) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// An image that already passed the bounded decoder, ready to store.
+pub struct Image {
+    mime: &'static str,
+    digest: String,
+    bytes: Vec<u8>,
+}
+
+impl Image {
+    /// Decode and validate before any lock is taken; this is the expensive part.
+    pub fn new(bytes: Vec<u8>) -> Result<Self, ApiError> {
+        let mime = validate(&bytes)?;
+        let digest = security::token_hash(&base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            &bytes,
+        ));
+        Ok(Self {
+            mime,
+            digest,
+            bytes,
+        })
+    }
+
+    /// Store for a caller-authorized domain or application owner.
+    pub async fn store<C: ConnectionTrait>(self, db: &C, owner: &str) -> Result<(), ApiError> {
+        sql::exec(db,"INSERT INTO branding_image(owner,mime,data,digest) VALUES($1,$2,$3,$4) ON CONFLICT(owner) DO UPDATE SET mime=excluded.mime,data=excluded.data,digest=excluded.digest",vec![owner.into(),self.mime.into(),self.bytes.into(),self.digest.into()]).await?;
+        Ok(())
+    }
+}
+
 /// Store a validated image for a caller-authorized domain or application owner.
+/// Prefer [`Image::new`] before taking a lock, then [`Image::store`] under it.
 pub async fn store<C: ConnectionTrait>(
     db: &C,
     owner: &str,
     bytes: Vec<u8>,
 ) -> Result<(), ApiError> {
-    let mime = validate(&bytes)?;
-    let digest = security::token_hash(&base64::Engine::encode(
-        &base64::engine::general_purpose::STANDARD,
-        &bytes,
-    ));
-    sql::exec(db,"INSERT INTO branding_image(owner,mime,data,digest) VALUES($1,$2,$3,$4) ON CONFLICT(owner) DO UPDATE SET mime=excluded.mime,data=excluded.data,digest=excluded.digest",vec![owner.into(),mime.into(),bytes.into(),digest.into()]).await?;
-    Ok(())
+    Image::new(bytes)?.store(db, owner).await
 }
 
 /// Replace the domain logo only after elevated platform authorization.
@@ -170,11 +194,15 @@ async fn upload(
     state: web::Data<AppState>,
     bytes: web::Bytes,
 ) -> Result<HttpResponse, ApiError> {
+    // Reject unauthorized callers before decoding, and decode outside the graph lock;
+    // authorization is decided again under the lock before storing.
+    actor.access(&state.db).await?.write("domain_admins")?;
+    let image = Image::new(bytes.to_vec())?;
     let tx = state.db.begin().await?;
     groups::lock_graph(&tx).await?;
     let access = actor.access(&tx).await?;
     access.write("domain_admins")?;
-    store(&tx, "domain", bytes.to_vec()).await?;
+    image.store(&tx, "domain").await?;
     crate::system::audit(&tx, &access.actor(), "domain.image_upload").await?;
     tx.commit().await?;
     Ok(HttpResponse::NoContent().finish())
@@ -230,4 +258,18 @@ pub async fn override_css(state: web::Data<AppState>) -> HttpResponse {
         .content_type("text/css; charset=utf-8")
         .insert_header(("Cache-Control", "no-cache"))
         .body(state.override_css.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Static artwork passes; `<use>` reference chains are rejected outright.
+    #[test]
+    fn svg_rejects_use_references() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><linearGradient id="a"><stop offset="0"/></linearGradient></defs><rect width="10" height="10" fill="url(#a)"/></svg>"##;
+        assert_eq!(validate(svg.as_bytes()).unwrap(), "image/svg+xml");
+        let laughs = r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><g id="a"><rect width="1" height="1"/></g><g id="b"><use href="#a"/><use href="#a"/></g></defs><use href="#b"/></svg>"##;
+        assert!(validate(laughs.as_bytes()).is_err());
+    }
 }

@@ -1,5 +1,5 @@
 //! Bounded, credential-free directory assertions at startup and explicit reload.
-use crate::{api::AppState, auth::Operator, error::ApiError, groups, sql};
+use crate::{api::AppState, auth::Operator, domain::EntrySelector, error::ApiError, groups, sql};
 use sea_orm::{DatabaseTransaction, TransactionTrait};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -306,10 +306,11 @@ async fn kind(tx: &DatabaseTransaction, assertion: &Assertion) -> Result<String,
 }
 /// Resolve references against the live canonical namespace only.
 pub(crate) async fn resolve(tx: &DatabaseTransaction, value: &str) -> Result<Uuid, ApiError> {
+    let (column, value) = EntrySelector::parse(value).bind("id", "name", None);
     let row = sql::one(
         tx,
-        "SELECT id FROM directory_entry WHERE deleted_at IS NULL AND (id::text=$1 OR name=$1)",
-        vec![value.into()],
+        &format!("SELECT id FROM directory_entry WHERE deleted_at IS NULL AND {column}=$1"),
+        vec![value],
     )
     .await?
     .ok_or(ApiError::Invalid("unresolved entry reference"))?;

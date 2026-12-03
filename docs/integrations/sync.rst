@@ -31,7 +31,11 @@ attributes to permit normal locally authorized operations::
     dgpctl system sync set-credential-portal legacy_directory https://legacy.example.com/credentials
 
 The yielded list is a full replacement. Yielding does not grant local roles and
-cannot give a source authority over somebody else's entry. The portal displays
+cannot give a source authority over somebody else's entry. A source group that
+becomes privileged locally, for example because it is made the owner of a
+privileged service account, keeps reconciling while its member set is unchanged,
+but a batch that changes its members is rejected; such changes need local
+access-control administration. The portal displays
 the configured source credential link. PostgreSQL guards cover metadata,
 membership, policy, POSIX, SSH and credential families, including writers outside
 the normal profile handler.
@@ -136,7 +140,8 @@ Include the extension URN in ``schemas``. For example:
    }
 
 Omitted values preserve current state. POSIX null is rejected so number allocations
-remain reserved. SSH is a complete map of at most 64 labels; an empty object
+remain reserved. A source-supplied number must be 1000..2147483647, so a source
+cannot assign host system IDs such as a local ``docker`` or ``shadow`` group. SSH is a complete map of at most 64 labels; an empty object
 removes keys. A machine-password hash uses the bounded portable import formats;
 null removes it. Proof upgrades remain intact when unchanged source material is
 resubmitted. Yielded host fields are ignored even on initial creation. A bad key,

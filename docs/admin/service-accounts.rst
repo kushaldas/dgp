@@ -38,7 +38,10 @@ in the consumer's private secret file or secret manager.
 Tokens are read-only unless explicitly issued with ``--readwrite``. A token's
 roles cannot exceed the roles held at issuance, and every request also checks
 current service membership, validity, expiry, revocation and signing epoch.
-Adding a role requires issuing a new token to use that authority. Removing a role
+Adding a role requires issuing a new token to use that authority. The same
+applies to direct ownership: a token can act as the direct manager only of
+entries the service already managed when the token was issued. Issue a new token
+after making the service the manager of another group or service account. Removing a role
 or revoking a token takes effect without waiting for token expiry.
 
 Use a normal service token as an HTTP bearer, as a token-based LDAPS bind, or for

@@ -108,16 +108,15 @@ pub(super) async fn grants<C: ConnectionTrait>(
     catalog: &schema::Catalog,
 ) -> Result<Grants, ApiError> {
     let target_groups = groups::memberships(db, id).await?;
-    let name: String = sql::one(
+    sql::one(
         db,
-        "SELECT name FROM directory_entry WHERE id=$1 AND deleted_at IS NULL",
+        "SELECT id FROM directory_entry WHERE id=$1 AND deleted_at IS NULL",
         vec![id.into()],
     )
     .await?
-    .ok_or(ApiError::NotFound)?
-    .try_get("", "name")?;
-    let high = target_groups.iter().any(|g| g.name == "idm_high_privilege")
-        || (kind == Kind::Group && name == "idm_high_privilege");
+    .ok_or(ApiError::NotFound)?;
+    // Privilege includes delegated control of privileged entries, as for group_write.
+    let high = groups::privileged(db, id).await?;
     let role = if kind == Kind::Group && high {
         "idm_access_control_admins"
     } else {
@@ -149,7 +148,7 @@ pub(super) async fn grants<C: ConnectionTrait>(
         .try_get("", "entry_managed_by")?;
         if let Some(owner) = owner
             && !(kind == Kind::Group && high)
-            && crate::services::owns(db, access, owner).await?
+            && crate::services::owns(db, access, id, owner).await?
         {
             return Ok(full());
         }

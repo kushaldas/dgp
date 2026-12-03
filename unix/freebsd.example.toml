@@ -15,5 +15,7 @@ home_strategy = "symlink" # "bind" uses native nullfs
 skel_path = "/usr/share/skel"
 use_etc_skel = true
 default_shell = "/bin/sh"
+# Directory UIDs/GIDs below this are ignored so they cannot land in system ranges.
+min_id = 1000
 [provider]
 pam_allowed_login_groups = ["unix_users"]

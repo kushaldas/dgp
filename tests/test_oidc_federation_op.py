@@ -136,11 +136,12 @@ def authority():
     value.close()
 
 
-def create_op(api, group, federation, public=False):
+def create_op(api, group, federation, public=False, **config):
     name = "fedop_" + uuid4().hex
     response = api.post("/api/v1/system/oauth2", data={"name": name, "config": {
         "display_name": "Federation OP", "redirect_uris": [REDIRECT], "public": public,
         "scope_map": {group["uuid"]: ["openid", "profile"]}, "federation": federation,
+        **config,
     }})
     assert response.status == 201, response.text()
     result = response.json()
@@ -244,7 +245,8 @@ def test_automatic_registration_request_object_cache_and_private_key_jwt(
     response = anonymous.get("/oauth2/authorise", params={"op": app["name"], **params, "request": request_object})
     assert response.status == 200, response.text()
     pending = response.json()
-    assert pending["consent_required"]
+    assert pending["consent_required"] and pending["federated"]
+    assert pending["client_id"] == RP and pending["client_name"] == "Federated test RP"
     calls = len(authority.calls)
     replay = anonymous.get("/oauth2/authorise", params={"op": app["name"], **params, "request": request_object})
     assert replay.status == 400
@@ -330,6 +332,10 @@ def test_automatic_registration_request_object_cache_and_private_key_jwt(
     page.goto(base_url + "/ui/oauth2?" + urlencode(authorize_rp(authority.rp)))
     expect(page.locator("#oauth-client-id")).to_have_text(authority.rp)
     expect(page.locator("#oauth-consent")).to_be_visible()
+    # The RP is named by its own metadata, never by the local template.
+    expect(page.locator("#oauth-application")).to_have_text("Federated test RP")
+    expect(page.locator("#oauth-federation")).to_be_visible()
+    expect(page.locator("#oauth-federation-op")).to_have_text("Federation OP")
     context.close()
     pending_b = anonymous.get("/oauth2/authorise", params=authorize_rp(authority.rp)).json()
     assert pending_b["consent_required"] and pending_b["client_id"] == authority.rp
@@ -557,3 +563,132 @@ def test_signing_policy_migration_discards_lossy_snapshots(db):
             ).fetchall()
         }
         assert remaining == {future_rs256, active_es256}
+        # Databases that applied the original 0003 (without key cleanup) get it from 0004;
+        # the cleanup is idempotent.
+        stale_es256 = uuid4()
+        db.execute(
+            "INSERT INTO oauth_key(id,client_id,material,public_jwk,activate_at) "
+            "VALUES (%s,%s,'sealed',jsonb_build_object('alg','ES256'::text),now()+interval '1 hour')",
+            (stale_es256, client_id),
+        )
+        for _ in range(2):
+            db.execute(Path("/tests/migrations/0004_federation_signing_key_cleanup.sql").read_text())
+        remaining = {
+            row[0] for row in db.execute(
+                "SELECT id FROM oauth_key WHERE client_id=%s", (client_id,),
+            ).fetchall()
+        }
+        assert remaining == {future_rs256, active_es256}
+
+
+def test_federated_rp_requires_consent_even_when_template_skips_it(
+    api, anonymous, person, base_url, authority
+):
+    """consent_required=false covers only the administrator-reviewed registration."""
+    group = create_group(api)
+    replace_members(api, group, [person["uuid"]])
+    app = create_op(api, group, {
+        "automatic_registration": True,
+        "trust_anchors": [{"entity_id": ANCHOR, "keys": [public_jwk(authority.anchor_key, "anchor-key")]}],
+        "ca_pem": Path("/run/dgp/ca.crt").read_text(),
+    }, consent_required=False, pkce_required=False)
+    issuer = base_url + "/oauth2/openid/" + app["name"]
+    token_url = issuer + "/token"
+    account = enroll(api, anonymous, person)
+    login(anonymous, account)
+    verifier = "verify-" + uuid4().hex + uuid4().hex
+    challenge = b64(hashlib.sha256(verifier.encode()).digest())
+
+    def signed(**extra):
+        now = int(time.time())
+        params = {
+            "client_id": RP, "redirect_uri": REDIRECT, "response_type": "code",
+            "scope": "openid profile", "state": uuid4().hex,
+            "code_challenge": challenge, "code_challenge_method": "S256", **extra,
+        }
+        params = {key: value for key, value in params.items() if value is not None}
+        request = jwt(authority.rp_key, "rp-key", {
+            "iss": RP, "aud": issuer, "iat": now, "exp": now + 120, "jti": uuid4().hex, **params,
+        }, "oauth-authz-req+jwt")
+        return {"op": app["name"], "client_id": RP, "request": request}
+
+    # Federated codes always require S256 PKCE, even though this template does not.
+    unbound = anonymous.get("/oauth2/authorise", params=signed(code_challenge=None, code_challenge_method=None))
+    assert unbound.status == 400 and "S256 PKCE required" in unbound.text(), unbound.text()
+    silent = anonymous.get("/oauth2/authorise", params=signed(prompt="none"))
+    assert silent.status == 200, silent.text()
+    assert parse_qs(urlsplit(silent.json()["redirect_uri"]).query)["error"] == ["consent_required"]
+    pending = anonymous.get("/oauth2/authorise", params=signed()).json()
+    assert pending["consent_required"] and pending["federated"]
+    assert pending["client_name"] == "Federated test RP" and pending["client_id"] == RP
+    assert pending["application"] == "Federation OP"
+    approved = anonymous.post("/oauth2/consent", data={"flow": pending["flow"], "approve": True})
+    assert approved.status == 200, approved.text()
+    code = parse_qs(urlsplit(approved.json()["redirect_uri"]).query)["code"][0]
+
+    def assertion(aud, typ="JWT"):
+        now = int(time.time())
+        return jwt(authority.rp_key, "rp-key", {
+            "iss": RP, "sub": RP, "aud": aud, "iat": now, "exp": now + 120, "jti": uuid4().hex,
+        }, typ)
+
+    base = {
+        "client_id": RP,
+        "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+    }
+    # A federated RP never reaches the template's service or device grants.
+    machine = anonymous.post(token_url, form={
+        **base, "grant_type": "client_credentials", "scope": "profile",
+        "client_assertion": assertion(token_url),
+    })
+    assert machine.status == 400 and machine.json()["error"] == "unauthorized_client", machine.text()
+    # The assertion audience is the token endpoint itself, never the issuer, and
+    # a request object cannot double as a client assertion.
+    exchange = {**base, "grant_type": "authorization_code", "code": code,
+                "redirect_uri": REDIRECT, "code_verifier": verifier}
+    for rejected in [assertion(issuer), assertion(token_url, "oauth-authz-req+jwt"), signed()["request"]]:
+        response = anonymous.post(token_url, form={**exchange, "client_assertion": rejected})
+        assert response.json()["error"] == "invalid_client", response.text()
+    tokens = anonymous.post(token_url, form={**exchange, "client_assertion": assertion(token_url)})
+    assert tokens.status == 200, tokens.text()
+    # The approval is reused for the same RP and scope set.
+    repeated = anonymous.get("/oauth2/authorise", params=signed()).json()
+    assert "redirect_uri" in repeated and "consent_required" not in repeated
+
+    # The administrator-reviewed registration still honors consent_required=false.
+    local = anonymous.get("/oauth2/authorise", params={
+        "op": app["name"], "client_id": app["name"], "redirect_uri": REDIRECT,
+        "response_type": "code", "scope": "openid", "state": uuid4().hex,
+    })
+    assert local.status == 200, local.text()
+    assert "code" in parse_qs(urlsplit(local.json()["redirect_uri"]).query)
+
+
+def test_federated_consent_migration_requires_fresh_approval(db):
+    """Approvals and grants collected under the template's name are discarded."""
+    with db.transaction(force_rollback=True):
+        schema = "consent_upgrade_" + uuid4().hex
+        db.execute(psycopg.sql.SQL("CREATE SCHEMA {}").format(psycopg.sql.Identifier(schema)))
+        db.execute(psycopg.sql.SQL("SET LOCAL search_path TO {}").format(psycopg.sql.Identifier(schema)))
+        for migration in ["0001_initial.sql", "0002_federation_consent.sql"]:
+            db.execute(Path("/tests/migrations", migration).read_text())
+        person_id, client_id = uuid4(), uuid4()
+        db.execute("INSERT INTO person(id,name,display_name,revision,created_at,updated_at) VALUES (%s,'legacy','Legacy',1,now(),now())", (person_id,))
+        db.execute("INSERT INTO oauth_client(id,name,config) VALUES (%s,'local_rp','{}')", (client_id,))
+        for rp in ["local_rp", RP]:
+            db.execute("INSERT INTO oauth_consent VALUES (%s,%s,'[\"openid\"]',%s)", (person_id, client_id, rp))
+        grants = {}
+        for rp, machine in [("local_rp", False), (RP, False), ("local_rp", True)]:
+            grants[(rp, machine)] = uuid4()
+            db.execute(
+                "INSERT INTO oauth_grant(id,client_id,principal_kind,principal_hash,requested_scopes,issued_scopes,expires_at,client_credentials,rp_client_id,subject) "
+                "VALUES (%s,%s,'session','s','[]','[]',now()+interval '1 hour',%s,%s,'sub')",
+                (grants[(rp, machine)], client_id, machine, rp),
+            )
+        db.execute("INSERT INTO oauth_pending(token_hash,client_id,session_hash,request,expires_at,login) VALUES ('login-flow',%s,'','r',now()+interval '5 minutes',true)", (client_id,))
+        db.execute("INSERT INTO oauth_pending(token_hash,client_id,session_hash,request,expires_at) VALUES ('consent-flow',%s,'s','r',now()+interval '5 minutes')", (client_id,))
+        db.execute(Path("/tests/migrations/0006_oauth_federated_consent_and_pruning.sql").read_text())
+        assert db.execute("SELECT protocol_client_id FROM oauth_consent").fetchall() == [("local_rp",)]
+        revoked = dict(db.execute("SELECT id,revoked FROM oauth_grant").fetchall())
+        assert revoked == {grants[("local_rp", False)]: False, grants[(RP, False)]: True, grants[("local_rp", True)]: False}
+        assert db.execute("SELECT token_hash,consent_scopes FROM oauth_pending").fetchall() == [("login-flow", None)]

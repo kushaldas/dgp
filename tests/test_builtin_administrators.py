@@ -76,8 +76,14 @@ def test_builtin_administrators_real_enrollment_separation_and_bootstrap_retirem
     assert platform.post('/api/v1/persons',data=person_data).status==403
     assert people.post('/api/v1/persons',data=person_data).status==201
     assert platform.post('/api/v1/persons/'+identity('idm_admin')+'/credential-reset',data={'ttl':600}).status==403
+    # The people silo cannot take over the platform emergency account either.
+    assert people.post('/api/v1/persons/'+identity('admin')+'/credential-reset',data={'ttl':600}).status==403
+    provisioning=api.post('/api/v1/persons',data=dict(person_data,name='provisioned_'+person_data['name'])).json()
+    leftover=api.post('/api/v1/persons/'+provisioning['uuid']+'/credential-reset',data={'ttl':600}).json()['token']
     assert people.post('/api/v1/bootstrap/complete').status==403
     assert platform.post('/api/v1/bootstrap/complete').status==204
+    # Unused provisioning invitations do not survive bootstrap retirement.
+    assert anonymous.post('/api/v1/credential-updates',data={'reset_token':leftover}).status==401
     assert api.get('/api/v1/persons').status==401
     assert people.get('/api/v1/persons').status==200
     assert platform.get('/api/v1/system/domain').status==200

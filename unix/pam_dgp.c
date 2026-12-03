@@ -23,6 +23,7 @@ static int local_account(pam_handle_t *handle) {
     json_object *request = dgp_request("lookup", NULL);
     json_object_object_add(request, "kind", json_object_new_string("accounts"));
     json_object_object_add(request, "key", json_object_new_string(name));
+    json_object_object_add(request, "by", json_object_new_string("name"));
     json_object *response = dgp_call(request);
     json_object_put(request);
     if (response) {
@@ -51,7 +52,8 @@ static int authorize(pam_handle_t *handle, const char *command, const char *pass
     json_object *response = dgp_call(request);
     json_object_put(request);
     if (!response) return PAM_AUTHINFO_UNAVAIL;
-    int accepted = json_object_get_boolean(response);
+    /* Only a JSON true accepts; json-c would treat any nonempty value as true. */
+    int accepted = json_object_is_type(response, json_type_boolean) && json_object_get_boolean(response);
     json_object_put(response);
     return accepted ? PAM_SUCCESS : PAM_AUTH_ERR;
 }

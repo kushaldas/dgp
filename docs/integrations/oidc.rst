@@ -113,17 +113,51 @@ Explicit ID token signing requirements must match the OP's signing algorithm
 settings are rejected until the endpoint supports them; cached registrations
 are checked too. Federated UserInfo requires an unexpired, current registration.
 
+A trust anchor vouches for an RP's protocol metadata, not for the release of
+directory data. Automatically registered RPs therefore always require the
+person's consent, even when the template sets ``consent_required`` to false;
+that setting only covers the template's own explicit registration. The consent
+screen names the RP by the ``client_name`` from its signed metadata and shows its
+entity ID prominently, with a notice that the RP is not registered in the
+directory. It never shows the template's display name as the RP's name. An
+approval is bound to the exact RP and scope set. ``prompt=none`` without a
+recorded approval returns ``consent_required``. Federated RPs must also use S256
+PKCE, whatever the template's ``pkce_required`` setting. They can only use the
+authorization-code and refresh-token grants. Client credentials, token exchange
+and device grants return ``unauthorized_client``.
+
+Trust-chain resolution happens before any client is authenticated, so each
+application process bounds it. Each peer (IPv6 peers grouped by /64) may cause 120
+uncached resolutions a minute, and the process 600. At most eight resolutions run
+at once, and each has a 20-second limit across all its remote fetches. Callers
+over a limit receive HTTP 429 ``temporarily_unavailable``. A failed resolution
+is remembered for 60 seconds for that application revision and entity ID, so
+repeating it does not contact the trust anchor again. Successful resolutions
+are cached in PostgreSQL as described above. These limits are per replica.
+
+DGP does not itself evaluate trust-chain ``constraints``, ``metadata_policy`` or
+trust marks. It relies on the pinned trust anchor's resolve endpoint, which
+must apply them before signing the resolve response. Choose a trust anchor
+whose resolver enforces the policy you need. DGP cannot yet require specific
+trust marks of an RP.
+
 Signed request objects require the RP issuer, this OP as audience, ``iat``,
 ``exp``, and a single-use ``jti`` or nonce. Conflicting signed and outer values
 are rejected, and a registered ``request_object_signing_alg`` constrains the
 accepted signature algorithm. Client assertions are verified against the resolved RP keys and
 their ``jti`` values are atomically consumed in the shared Valkey replay store.
+A client assertion's ``aud`` must be exactly the federation token endpoint. The
+issuer is not accepted, so a request object cannot double as a client assertion.
+Assertions explicitly typed for another purpose, such as
+``oauth-authz-req+jwt``, are rejected.
 Pairwise RPs must register one
 redirect sector or a valid ``sector_identifier_uri`` containing every redirect;
 DGP derives an opaque subject from the OP, sector, and person.
 
 Valkey also arbitrates authorization-code and refresh-token replay across all
-application replicas. Markers use protocol-derived expirations and contain only
+application replicas. For refresh tokens DGP marks the digest of the token the
+client presented, in addition to the durable ``consumed`` flag that PostgreSQL
+checks under the directory lock. Markers use protocol-derived expirations and contain only
 keyed token digests, never tokens or claims. If Valkey is unavailable, issuance
 fails closed and ``/status`` reports unavailable; durable grants remain in
 PostgreSQL and a failed replay write does not consume their artifacts. Configure
@@ -141,17 +175,35 @@ Migration 0003 clears cached RP registrations that did not retain signed
 response requirements; the next authorization must resolve their trust again.
 It also cancels incompatible future signing-key rotations left by older crypto
 mode changes. If one already became primary, protocol issuance fails closed.
+Migration 0006 discards stored approvals for automatically registered RPs and
+revokes their existing grants. Those approvals were given on a screen that
+showed the template's name, or were never asked for, so the next authorization
+asks the person again. Pending consent prompts are cleared too.
+
+Remote federation fetches (trust anchors, RP ``jwks_uri``, ``signed_jwks_uri``
+and ``sector_identifier_uri``, and inbound provider metadata) only connect to
+publicly routable addresses. The check runs after DNS resolution, on the
+addresses actually used, so loopback, private, link-local (including cloud
+metadata), shared, documentation, multicast and similar ranges are refused.
+URLs with such IP literals are refused too. A deployment whose trust anchors or
+upstream providers are on a private network must set
+``DGP_OUTBOUND_ALLOW_PRIVATE_NETWORKS=true``. If an egress proxy is configured
+with ``HTTPS_PROXY``, the proxy resolves destinations and must enforce the same
+policy itself.
 
 ``ca_pem`` may extend normal Web PKI trust for a private federation. It is public
 CA material, limited to 64 KiB, and must not contain private keys. Trust-anchor
 keys remain the authority for federation decisions; TLS alone never registers an
-RP.
+RP. A private CA does not lift the public-address requirement described above.
 
 Authorization code flow
 -----------------------
 
 Use a standard authorization-code request with state, nonce and S256 PKCE. The
-portal requests login or consent as needed. Internal login/consent tickets last
+portal requests login or consent as needed. The consent screen lists every scope
+that will be issued, including scopes added by ``supplemental_scope_map``, and
+the approval covers exactly that set. If the set changes, the person is asked
+again. Internal login/consent tickets last
 five minutes and are single-use; login resume is bound to the originating browser,
 while consent is bound to the exact named session. Decline returns
 ``access_denied`` to the registered redirect URI.
@@ -161,7 +213,19 @@ clients authenticate using HTTP Basic; public clients send ``client_id`` and the
 PKCE verifier. Codes, access tokens and ID tokens last at most five minutes and
 are shortened by nearer account/session deadlines. Refresh tokens rotate on every
 use and never outlive their source directory session or configured refresh lifetime.
-Concurrent/replayed refresh cannot create multiple valid successors.
+Concurrent/replayed refresh cannot create multiple valid successors. Presenting
+an already-used refresh token is treated as theft: DGP revokes the whole grant,
+including the newest refresh token and its access tokens, and the client must
+start a new authorization. Only the client the grant was issued to can trigger
+this. A refresh request that is rejected, for example for asking for a wider scope,
+does not use up the token.
+
+Each peer (IPv6 peers grouped by /64) may start 600 authorization requests a
+minute. Further requests receive HTTP 429 ``temporarily_unavailable``. There
+is no global limit, so one client cannot block everyone else's sign-in. Expired
+pending flows, codes, tokens and grants are deleted automatically (at most once
+a minute per process, an hour after expiry). ``dgp database prune`` does the
+same on demand.
 
 Scope and claim maps
 --------------------
@@ -182,7 +246,8 @@ Revocation and key management
 
 Application deletion, credential/session revocation, source-token revocation and
 membership changes affect subsequent protocol use immediately. Revoking a token
-retires its grant family. Unknown or foreign tokens produce inactive/no-op results
+retires its grant family. Revocation only affects tokens issued to the
+authenticating client (RFC 7009 section 2.1). Unknown or foreign tokens produce inactive/no-op results
 without exposing another client's ownership.
 
 Rotate confidential secrets with ``reset-basic-secret``. Use

@@ -14,6 +14,7 @@ import hmac
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import socketserver
 import sqlite3
@@ -24,12 +25,17 @@ import threading
 import time
 import tomllib
 from urllib.parse import quote, urlsplit
+import uuid
 
 from dgp_client import ApiError, Client
-from dgp_unix_key import cache_key
+from dgp_unix_key import cache_key, private_read
 from dgp_unix_home import layout
 
 MAX_MESSAGE = 512 * 1024
+MAX_ID = 2147483647
+DIRECTORY_NAME = re.compile(r'[a-z][a-z0-9_.-]{0,63}')
+# Fields only this daemon adds; a directory record carrying them is forged.
+HOST_FIELDS = ('local', 'directory_groups', 'directory_name')
 
 
 def configuration(path):
@@ -48,6 +54,62 @@ def canonical_name(key, origin):
     return key
 
 
+def uuid_shaped(value):
+    """Any string a UUID parser accepts is an identifier, never a name."""
+    try:
+        uuid.UUID(value)
+    except (AttributeError, TypeError, ValueError):
+        return False
+    return True
+
+
+def decimal_id(value):
+    """A canonical unsigned decimal, as NSS formats a numeric uid/gid request."""
+    return isinstance(value, str) and value.isascii() and value.isdigit() and str(int(value)) == value
+
+
+def text(value, limit=256):
+    """Bounded printable text, safe for colon-free NSS fields after presentation."""
+    return isinstance(value, str) and len(value) <= limit and not any(ord(c) < 32 or ord(c) == 127 for c in value)
+
+
+def directory_identity(value):
+    """A canonical directory UUID, name and number, with JSON types checked exactly."""
+    return (isinstance(value, dict) and uuid_shaped(value.get('uuid')) and isinstance(value.get('name'), str)
+            and DIRECTORY_NAME.fullmatch(value['name']) is not None and not uuid_shaped(value['name'])
+            and type(value.get('gidnumber')) is int and 1 <= value['gidnumber'] <= MAX_ID)
+
+
+def token_file(path):
+    """The service token is a bearer secret: read it only from a private file."""
+    if not path:
+        return None
+    try:
+        return private_read(path, 4096).decode('ascii').strip()
+    except (ApiError, UnicodeDecodeError) as error:
+        raise ApiError('The service account token file must be a private ASCII file owned by this process.') from error
+
+
+def read_line(connection, limit, timeout):
+    """Read one newline-terminated message within a total deadline, not per receive."""
+    deadline = time.monotonic() + timeout
+    data = bytearray()
+    while len(data) <= limit:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('Local request deadline exceeded.')
+        connection.settimeout(remaining)
+        chunk = connection.recv(min(65536, limit + 1 - len(data)))
+        if not chunk:
+            break
+        end = chunk.find(b'\n')
+        if end >= 0:
+            data += chunk[:end + 1]
+            break
+        data += chunk
+    return bytes(data)
+
+
 def valid(account):
     """Re-evaluate absolute validity locally rather than trusting a cached boolean."""
     now = dt.datetime.now(dt.timezone.utc)
@@ -57,13 +119,14 @@ def valid(account):
 
 
 def request_socket(path, payload):
-    """Send one request with an I/O deadline and a strict response size bound."""
+    """Send one request with a total deadline and a strict response size bound."""
+    deadline = time.monotonic() + 10
     with socket.socket(socket.AF_UNIX) as connection:
         connection.settimeout(10)
         connection.connect(path)
+        connection.settimeout(max(deadline - time.monotonic(), 0.001))
         connection.sendall(json.dumps(payload).encode() + b'\n')
-        with connection.makefile('rb') as stream:
-            data = stream.readline(MAX_MESSAGE + 1)
+        data = read_line(connection, MAX_MESSAGE, max(deadline - time.monotonic(), 0.001))
     if len(data) > MAX_MESSAGE or not data.endswith(b'\n'):
         raise ApiError('Invalid local daemon response.')
     response = json.loads(data)
@@ -125,9 +188,13 @@ class Provider:
     def __init__(self, config):
         self.config = config
         self.provider = config.get('provider', {})
-        token_path = self.provider.get('service_account_token_path')
-        token = Path(token_path).read_text().strip() if token_path else None
+        token = token_file(self.provider.get('service_account_token_path'))
         self.client = Client(config['uri'], config.get('ca_path'), token, timeout=config.get('request_timeout', 5))
+        # Directory UIDs/GIDs below this floor are ignored, keeping them out of host
+        # system ranges even when no local passwd/group entry exists yet.
+        self.min_id = config.get('min_id', 1000)
+        if type(self.min_id) is not int or not 1 <= self.min_id <= MAX_ID:
+            raise ApiError('min_id must be an integer from 1 to 2147483647.')
         self.cache = Cache(config.get('cache_path', '/var/lib/dgp-unixd'), self.client.uri, config)
         self.cache_timeout = min(max(int(config.get('cache_timeout', 300)), 0), 86400)
         self.offline_timeout = min(max(int(config.get('offline_timeout', 86400)), 0), 604800)
@@ -169,13 +236,45 @@ class Provider:
             self.local_files[kind] = (fingerprint, records)
             return records
 
-    def local(self, kind, key):
-        """Read local files without NSS recursion; configured overrides remain explicit."""
+    def local(self, kind, key, by=None):
+        """Read local files without NSS recursion; configured overrides remain explicit.
+
+        ``by`` limits the match to the name or the number; conflict checks use both.
+        """
         for value in self.local_records(kind):
-            number = value['uidnumber'] if kind == 'accounts' else value['gidnumber']
-            if key in (value['name'], str(number)) and value['name'] not in self.provider.get('allow_local_account_override', []):
+            number = str(value['uidnumber'] if kind == 'accounts' else value['gidnumber'])
+            hit = key == value['name'] if by == 'name' else key == number if by == 'id' else key in (value['name'], number)
+            if hit and value['name'] not in self.provider.get('allow_local_account_override', []):
                 return dict(value)
         return None
+
+    def directory_id(self, number):
+        """A directory number is usable only inside the configured host range."""
+        return type(number) is int and self.min_id <= number <= MAX_ID
+
+    def checked(self, kind, value):
+        """Reject malformed directory records before they are cached or presented."""
+        ok = directory_identity(value) and not any(field in value for field in HOST_FIELDS)
+        if ok and kind == 'accounts':
+            groups = value.get('groups', [])
+            keys = value.get('ssh_publickeys', [])
+            ok = (text(value.get('display_name')) and text(value.get('shell', ''))
+                  and type(value.get('valid')) is bool
+                  and isinstance(groups, list) and len(groups) <= 4096 and all(map(directory_identity, groups))
+                  and isinstance(keys, list) and len(keys) <= 64
+                  and all(isinstance(key, dict) and text(key.get('public_key'), 16384) for key in keys))
+            for field in ('valid_from', 'expires_at'):
+                try:
+                    ok = ok and (value.get(field) is None or dt.datetime.fromisoformat(value[field]).tzinfo is not None)
+                except (TypeError, ValueError):
+                    ok = False
+        elif ok:
+            members = value.get('members', [])
+            ok = (type(value.get('private', False)) is bool and isinstance(members, list) and len(members) <= 4096
+                  and all(isinstance(name, str) and DIRECTORY_NAME.fullmatch(name) for name in members))
+        if not ok:
+            raise ApiError('Invalid directory record.', 502)
+        return value
 
     def directory_key(self, key):
         """Normalize account and group selectors consistently across local consumers."""
@@ -189,9 +288,11 @@ class Provider:
         return name + '@' + self.host if mode == 'spn' else name
 
     def matches_group(self, selector, group):
-        """Compare a configured group selector to its immutable ID or canonical name."""
+        """Compare a UUID selector only to the immutable ID, otherwise only to the name."""
+        if uuid_shaped(selector):
+            return uuid_shaped(group.get('uuid')) and uuid.UUID(selector) == uuid.UUID(group['uuid'])
         name = group.get('directory_name', group['name'])
-        return selector in (group.get('uuid'), name, name + '@' + self.host)
+        return selector in (name, name + '@' + self.host)
 
     def mapped_local_group(self, group):
         """Extend a local group's members while retaining its local name and number."""
@@ -200,6 +301,8 @@ class Provider:
             if mapping['local'] != group['name']: continue
             try:
                 remote = self.remote_lookup('groups', self.directory_key(mapping['with']))
+                if not self.matches_group(mapping['with'], remote) or not self.directory_id(remote['gidnumber']):
+                    continue
             except ApiError:
                 # Unavailable or denied directory groups never remove local members.
                 continue
@@ -222,14 +325,36 @@ class Provider:
         self.cache.delete('accounts:' + identity)
         self.cache.delete('password:' + identity)
 
-    def lookup(self, kind, key, fresh=False):
-        """Local names/numbers win; explicit SPNs are scoped to this provider."""
-        if kind not in ('accounts', 'groups') or len(key) > 320:
+    def lookup(self, kind, key, fresh=False, by=None):
+        """Local entries win; a name lookup only matches names and an ID lookup only IDs.
+
+        Without ``by``, a decimal key is an ID lookup and anything else a name lookup.
+        The result must carry exactly the requested name or number, so a UID, UUID
+        or foreign spelling never resolves as a login name.
+        """
+        if kind not in ('accounts', 'groups') or not isinstance(key, str) or not key or len(key) > 320:
             raise ApiError('Invalid lookup.', 400)
-        local = self.local(kind, key)
+        by = by or ('id' if decimal_id(key) else 'name')
+        if by not in ('name', 'id') or (by == 'id' and not decimal_id(key)):
+            raise ApiError('Invalid lookup.', 400)
+        local = self.local(kind, key, by)
         if local:
             return self.mapped_local_group(local) if kind == 'groups' else local
-        return self.present(self.remote_lookup(kind, self.directory_key(key), fresh), kind)
+        missing = ApiError('Unknown directory identity.', 404)
+        if by == 'id':
+            if not self.directory_id(int(key)):
+                raise missing
+            value = self.present(self.remote_lookup(kind, key, fresh), kind)
+            if value['gidnumber'] != int(key):
+                raise missing
+            return value
+        canonical = self.directory_key(key)
+        if decimal_id(canonical) or uuid_shaped(canonical):
+            raise missing
+        value = self.present(self.remote_lookup(kind, canonical, fresh), kind)
+        if value['name'] != key:
+            raise missing
+        return value
 
     def remote_lookup(self, kind, key, fresh=False):
         """Lookup a canonical directory record without recursively applying local maps."""
@@ -250,6 +375,7 @@ class Provider:
             if cached is None:
                 raise
             return cached
+        self.checked(kind, value)
         if kind == 'accounts':
             self.store_account(value)
         else:
@@ -266,6 +392,12 @@ class Provider:
         # Remote names or numeric IDs cannot alias an unrelated local identity.
         if self.local(kind, value['name']) or self.local(kind, str(value['gidnumber'])):
             raise ApiError('Directory identity conflicts with a local identity.', 404)
+        # An account's number is also its primary GID: it must not be a local group
+        # (docker, shadow, sudo...) even if no local user has that UID.
+        if kind == 'accounts' and self.local('groups', str(value['gidnumber']), 'id'):
+            raise ApiError('Directory identity conflicts with a local group.', 404)
+        if not self.directory_id(value['gidnumber']):
+            raise ApiError('Directory identity is outside the permitted ID range.', 404)
         if kind == 'accounts':
             value['valid'] = valid(value)
             value['display_name'] = value['display_name'].replace(':', ' ')
@@ -273,7 +405,7 @@ class Provider:
             value['shell'] = value.get('shell') or self.config.get('default_shell', '/bin/sh')
             memberships = []
             for group in value.get('groups', []):
-                if not self.local('groups', self.unix_name(group['name'], 'groups')) and not self.local('groups', str(group['gidnumber'])):
+                if self.directory_id(group['gidnumber']) and not self.local('groups', self.unix_name(group['name'], 'groups')) and not self.local('groups', str(group['gidnumber'])):
                     memberships.append({**group, 'directory_name':group['name'], 'name':self.unix_name(group['name'], 'groups')})
             for mapping in self.group_maps:
                 if any(self.matches_group(mapping['with'], group) for group in value.get('groups', [])):
@@ -310,10 +442,16 @@ class Provider:
         """Serialize password attempts, persist offline backoff and reject live denials."""
         if len(password) > 512 or len(name) > 320 or self.local('accounts', name):
             return False
+        requested = name
         try:
             name = self.directory_key(name)
         except ApiError:
             return False
+        # Only a canonical name logs in; a UID or UUID never aliases an account.
+        if not name or decimal_id(name) or uuid_shaped(name):
+            return False
+        def same_account(account):
+            return self.unix_name(account['name'], 'accounts') == requested
         with self.auth_lock:
             try:
                 account = self.client.request('POST', '/api/v1/unix/authenticate', {'name': name, 'password': password})
@@ -324,7 +462,7 @@ class Provider:
                 identity = self.cache.get('alias:accounts:' + name, self.offline_timeout) or name
                 account = self.cache.get('accounts:' + identity, self.offline_timeout)
                 credential = self.cache.get('password:' + identity, self.offline_timeout)
-                if not account or not credential or not self.host_allowed(account):
+                if not account or not credential or not same_account(account) or not self.host_allowed(account):
                     return False
                 if time.time() < credential.get('locked_until', 0):
                     return False
@@ -338,6 +476,12 @@ class Provider:
                     return False
                 self.cache.put('password:' + identity, credential)
                 return accepted
+            try:
+                self.checked('accounts', account)
+            except ApiError:
+                return False
+            if not same_account(account):
+                return False
             self.store_account(account)
             if not self.host_allowed(account):
                 self.cache.delete('password:' + account['uuid'])
@@ -358,7 +502,7 @@ class Provider:
                     if len(remote) >= 10000:
                         raise ApiError('Directory enumeration exceeds 10000 entries.', 413)
                     try:
-                        self.present(value, kind)
+                        self.present(self.checked(kind, value), kind)
                     except ApiError:
                         continue
                     remote.append(value)
@@ -380,8 +524,18 @@ class Provider:
         value = records[index]
         return value if value.get('local') else self.present(value, kind)
 
+    @staticmethod
+    def field(request, name):
+        """Request fields have exact JSON types; nothing is coerced with str()."""
+        value = request.get(name)
+        if not isinstance(value, str):
+            raise ApiError('Invalid request.', 400)
+        return value
+
     def dispatch(self, request, uid):
         """Socket peer credentials, rather than request fields, protect password operations."""
+        if not isinstance(request, dict):
+            raise ApiError('Invalid request.', 400)
         command = request.get('command')
         if command == 'status':
             try:
@@ -394,23 +548,29 @@ class Provider:
                 tasks = 'offline'
             return {'local': 'online', 'provider': 'online' if online else 'offline', 'cache_backend': self.cache.backend, 'tasks': tasks}
         if command == 'enumerate':
-            return self.enumerate(request['kind'], int(request['index']))
+            index = request.get('index')
+            if type(index) is not int:
+                raise ApiError('Invalid request.', 400)
+            return self.enumerate(self.field(request, 'kind'), index)
         if command == 'lookup':
-            return self.lookup(request['kind'], str(request['key']))
+            by = request.get('by')
+            if by not in (None, 'name', 'id'):
+                raise ApiError('Invalid request.', 400)
+            return self.lookup(self.field(request, 'kind'), self.field(request, 'key'), by=by)
         if command == 'ssh':
-            account = self.lookup('accounts', str(request['name']))
+            account = self.lookup('accounts', self.field(request, 'name'), by='name')
             return [key['public_key'] for key in account.get('ssh_publickeys', [])] if self.allowed(account) else []
         if command == 'session-account' and uid == 0:
-            account = self.lookup('accounts', str(request['name']), fresh=True)
+            account = self.lookup('accounts', self.field(request, 'name'), fresh=True, by='name')
             if not self.allowed(account): raise ApiError('Host login is not permitted.', 403)
             return account
         if command == 'open-session' and uid == 0:
             return request_socket(self.config.get('tasks_socket_path', '/run/dgp/unixd-tasks.sock'),
-                                  {'command': 'prepare', 'name': str(request['name'])})
+                                  {'command': 'prepare', 'name': self.field(request, 'name')})
         if command in ('authenticate', 'authorize') and uid == 0:
             if command == 'authorize':
-                return self.allowed(self.lookup('accounts', str(request['name']), fresh=True))
-            return self.authenticate(str(request['name']), str(request['password']))
+                return self.allowed(self.lookup('accounts', self.field(request, 'name'), fresh=True, by='name'))
+            return self.authenticate(self.field(request, 'name'), self.field(request, 'password'))
         raise ApiError('Operation not permitted.', 403)
 
 
@@ -431,11 +591,13 @@ def peer_uid(connection):
 class Handler(socketserver.StreamRequestHandler):
     """One bounded request per connection; errors never include submitted secrets."""
 
+    # Total time a peer may take to deliver its request or accept the response.
+    deadline = 2
+
     def handle(self):
         uid = self.server.request_uid(self.request)
-        self.connection.settimeout(2)
         try:
-            data = self.rfile.readline(MAX_MESSAGE + 1)
+            data = read_line(self.connection, MAX_MESSAGE, self.deadline)
             if len(data) > MAX_MESSAGE or not data.endswith(b'\n'):
                 raise ApiError('Request too large.', 400)
             request = json.loads(data)
@@ -445,6 +607,8 @@ class Handler(socketserver.StreamRequestHandler):
         except Exception:
             response = {'error': 'Local directory request failed.', 'status': 503}
         try:
+            # sendall applies this as one total deadline for the whole response.
+            self.connection.settimeout(self.deadline)
             self.wfile.write(json.dumps(response).encode() + b'\n')
         except (BrokenPipeError, OSError):
             pass
@@ -574,10 +738,13 @@ def authorized_keys_main():
         config = configuration(args.config)
         if args.direct:
             provider = config.get('provider', {})
-            token_path = provider.get('service_account_token_path')
-            token = Path(token_path).read_text().strip() if token_path else None
+            token = token_file(provider.get('service_account_token_path'))
             client = Client(config['uri'], config.get('ca_path'), token, timeout=config.get('request_timeout', 5))
-            result = client.request('GET', '/api/v1/unix/ssh/' + quote(canonical_name(args.name, client.uri), safe=''))
+            name = canonical_name(args.name, client.uri)
+            # sshd passes a login name; a UID or UUID must not select another account.
+            if not name or decimal_id(name) or uuid_shaped(name):
+                raise ApiError('Unknown directory identity.', 404)
+            result = client.request('GET', '/api/v1/unix/ssh/' + quote(name, safe=''))
             keys = [key['public_key'] for key in result['items']]
         else:
             keys = request_socket(config.get('socket_path', '/run/dgp/unixd.sock'), {'command': 'ssh', 'name': args.name})

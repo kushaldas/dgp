@@ -27,6 +27,11 @@ external provider callback. Browser authentication ceremonies check the configur
 must preserve challenge cookies through multi-step authentication and never invent
 credential strength or subject claims.
 
+A successful login returns the session bearer ``token`` in the JSON body only to
+non-browser clients. A request that carries ``Origin`` or ``Sec-Fetch-Mode``,
+which browsers always send and page scripts cannot remove, receives the HttpOnly
+session cookie alone, so injected script cannot read a browser session's bearer.
+
 Stable identities and representations
 --------------------------------------
 

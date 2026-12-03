@@ -62,10 +62,18 @@ ordering operations. Approximate/unsupported extensible rules evaluate as
 undefined instead of guessing semantics.
 
 Bounds include 32 KiB request BER, depth 24 and 64 concurrent TLS clients, with at
-most eight live connections from one source address. The first LDAP message must
+most eight live connections from one source address (an IPv6 /64 counts as one
+source). The first LDAP message must
 arrive within five seconds. Anonymous connections have a 30-second idle timeout;
 successfully bound connections retain the 120-second timeout. Searches have ten
 seconds, projected results 4 MiB and filter evaluation a hard ceiling of 8192.
+Each entry built for filter evaluation also counts as one filter test, and at
+most eight searches or compares use the database at once. Equality on
+``uid``/``name``, ``cn``/``displayname``, ``entryuuid``/``uuid`` and
+``objectclass``, ASCII substrings on ``uid``/``name``, and presence of POSIX
+attributes narrow candidate entries in SQL before entries are built. Anonymous
+binds are further capped at 100 results and 512 filter tests; use a service
+token for larger reads.
 Account policy may lower limits. Requested attributes are configurable from 1 to
 256, default 64. Oversized group membership fails explicitly instead of returning
 a silently incomplete authorization list.

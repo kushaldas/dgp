@@ -128,3 +128,23 @@ def test_machine_onboarding_invitation_preserves_live_issuer_authority(api, anon
     finally:
         recipient.dispose()
         client.dispose()
+
+
+def test_direct_ownership_and_imports_follow_token_ceiling(api, anonymous, owner, person, playwright, base_url):
+    machine = service(api, owner)
+    early = token(anonymous, machine, readwrite=True)
+    owned = create_group(api, entry_managed_by=machine['uuid'])
+    grant(api, {'uuid': machine['uuid']}, 'idm_people_admins')
+    current = token(anonymous, machine, readwrite=True)
+    clients = [playwright.request.new_context(base_url=base_url, extra_http_headers={'Authorization': 'Bearer ' + t['token']}) for t in (early, current)]
+    try:
+        # Ownership assigned after issuance does not retroactively broaden a token.
+        assert replace_members(clients[0], owned, [person['uuid']]).status == 403
+        assert replace_members(clients[1], owned, [person['uuid']]).status == 200
+        # Machine tokens never set credential material directly, even with the role.
+        response = clients[1].post(f"/api/v1/persons/{person['uuid']}/credentials/import-password", data={'hash': '{SSHA}invalid'})
+        assert response.status == 403
+    finally:
+        for client in clients:
+            client.dispose()
+
