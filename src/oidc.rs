@@ -119,6 +119,7 @@ fn entity_configuration_lifetime() -> u64 {
 fn federation_cache_ttl() -> u64 {
     3600
 }
+const REQUEST_OBJECT_MAX_AGE_LIMIT: u64 = 3600;
 fn request_object_max_age() -> u64 {
     300
 }
@@ -425,7 +426,7 @@ fn validate_federation(config: &FederationConfig) -> Result<(), ApiError> {
             .any(|value| !valid_entity(value))
         || !(60..=604800).contains(&config.entity_configuration_lifetime)
         || !(60..=86400).contains(&config.rp_cache_ttl)
-        || !(30..=3600).contains(&config.request_object_max_age)
+        || !(30..=REQUEST_OBJECT_MAX_AGE_LIMIT).contains(&config.request_object_max_age)
         || config.trust_marks.len() > 32
         || config.ca_pem.as_ref().is_some_and(|pem| pem.len() > 65536)
         || config.organization_name.as_ref().is_some_and(|value| {

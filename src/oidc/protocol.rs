@@ -519,14 +519,14 @@ async fn unpack_request_object(
         .exp
         .map(|value| value.as_secs())
         .ok_or_else(|| OAuthError::invalid_request("request object has no expiry"))?;
-    let age_deadline = claims
+    let replay_age_deadline = claims
         .iat
-        .map(|value| value.as_secs().saturating_add(max_age))
+        .map(|value| value.as_secs().saturating_add(REQUEST_OBJECT_MAX_AGE_LIMIT))
         .ok_or_else(|| OAuthError::invalid_request("request object has no issued-at time"))?;
-    // Both exp and max_age limit acceptance. Bound retained state even when exp
-    // is years away, keeping leeway and rounding past fractional/inclusive ends.
+    // Retain the marker through every accepted configuration so increasing
+    // max_age cannot reopen a consumed request. exp still bounds retained state.
     let expiry = expiry
-        .min(age_deadline)
+        .min(replay_age_deadline)
         .saturating_add(validation.leeway)
         .saturating_add(1);
     let hash = security::token_hash(&format!("{}:{request_id}", client.client_id));
@@ -1476,6 +1476,27 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct SimulatedReplay(Mutex<(u64, Option<u64>)>);
+
+    impl SimulatedReplay {
+        fn advance(&self, seconds: u64) {
+            self.0.lock().unwrap().0 += seconds;
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl TokenUseStore for SimulatedReplay {
+        async fn consume(&self, _: &str, ttl: u64) -> Result<bool, String> {
+            let mut state = self.0.lock().unwrap();
+            if state.1.is_some_and(|expiry| expiry > state.0) {
+                return Ok(false);
+            }
+            state.1 = Some(state.0.saturating_add(ttl));
+            Ok(true)
+        }
+    }
+
     fn request_client(key: &grindvakt::SigningKey) -> Client {
         let mut jwk = key.public_jwk();
         // The optional JWK alg must not substitute for the registration policy.
@@ -1549,7 +1570,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn request_object_replay_ttl_tracks_the_earliest_validation_deadline() {
+    async fn request_object_replay_ttl_survives_max_age_increase() {
         let jwk = grindvakt::jose_rs::jwk::generate_ec("P-256").unwrap();
         let key = grindvakt::signing_key_from_jwk_json(
             &json!(jwk).to_string(),
@@ -1560,34 +1581,74 @@ mod tests {
         let client = request_client(&key);
         let now = Utc::now().timestamp().max(0) as u64;
         let leeway = Validation::new().leeway;
-        // Include already-expired, fractional and future-issued requests, and
-        // long expirations that must never create years of replay state.
-        for (iat, exp) in [
-            (json!(now - 20), json!(now + 10)),
-            (json!(now - 20), json!(now as f64 - 10.5)),
-            (json!(now - 20), json!(now + 31_536_000)),
-            (json!(now as f64 - 20.25), json!(now + 31_536_000)),
-            (json!(now as f64 + 30.75), json!(now + 31_536_000)),
-        ] {
-            let deadline =
-                (exp.as_f64().unwrap() as u64).min(iat.as_f64().unwrap() as u64 + 300) + leeway + 1;
-            let replay = RecordingReplay::default();
-            let before = Utc::now().timestamp() as u64;
-            unpack_request_object(
-                &replay,
-                &mut signed_request(&key, iat, exp),
-                &client,
-                "https://op.example",
-                300,
-            )
+        // A request first consumed under a short policy must remain marked if
+        // an administrator later raises the policy to the configured maximum.
+        // Include fractional and future iat values, and ensure exp still caps
+        // otherwise very long retention.
+        for max_age in [300, REQUEST_OBJECT_MAX_AGE_LIMIT] {
+            for (iat, exp) in [
+                (json!(now - 20), json!(now + 10)),
+                (json!(now - 20), json!(now as f64 - 10.5)),
+                (json!(now - 20), json!(now + 31_536_000)),
+                (json!(now as f64 - 20.25), json!(now + 31_536_000)),
+                (json!(now as f64 + 30.75), json!(now + 31_536_000)),
+            ] {
+                let deadline = (exp.as_f64().unwrap() as u64)
+                    .min(iat.as_f64().unwrap() as u64 + REQUEST_OBJECT_MAX_AGE_LIMIT)
+                    + leeway
+                    + 1;
+                let replay = RecordingReplay::default();
+                let before = Utc::now().timestamp() as u64;
+                unpack_request_object(
+                    &replay,
+                    &mut signed_request(&key, iat, exp),
+                    &client,
+                    "https://op.example",
+                    max_age,
+                )
+                .await
+                .unwrap();
+                let after = Utc::now().timestamp() as u64;
+                let ttl = replay.0.lock().unwrap()[0];
+                assert!(
+                    (deadline - after..=deadline - before).contains(&ttl),
+                    "TTL {ttl}, deadline {deadline}, max_age {max_age}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn consumed_request_stays_rejected_after_max_age_increase() {
+        let jwk = grindvakt::jose_rs::jwk::generate_ec("P-256").unwrap();
+        let key = grindvakt::signing_key_from_jwk_json(
+            &json!(jwk).to_string(),
+            Some("ES256"),
+            Some("rp-key"),
+        )
+        .unwrap();
+        let client = request_client(&key);
+        let now = Utc::now().timestamp();
+        let replay = SimulatedReplay::default();
+        let mut request = signed_request(&key, json!(now - 20), json!(now + 3600));
+        unpack_request_object(&replay, &mut request, &client, "https://op.example", 300)
             .await
             .unwrap();
-            let after = Utc::now().timestamp() as u64;
-            let ttl = replay.0.lock().unwrap()[0];
-            assert!(
-                (deadline - after..=deadline - before).contains(&ttl),
-                "TTL {ttl}, deadline {deadline}"
-            );
-        }
+
+        replay.advance(300 + Validation::new().leeway + 2);
+        let result = unpack_request_object(
+            &replay,
+            &mut signed_request(&key, json!(now - 20), json!(now + 3600)),
+            &client,
+            "https://op.example",
+            REQUEST_OBJECT_MAX_AGE_LIMIT,
+        )
+        .await;
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("request object was already used")
+        );
     }
 }

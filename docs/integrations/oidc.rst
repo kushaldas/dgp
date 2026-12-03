@@ -129,8 +129,10 @@ fails closed and ``/status`` reports unavailable; durable grants remain in
 PostgreSQL and a failed replay write does not consume their artifacts. Configure
 Valkey with persistent AOF and ``appendfsync always`` so acknowledged markers
 survive an unclean restart. Request-object markers expire at the earlier of
-``exp`` and ``iat + request_object_max_age``, including clock-skew leeway and
-fractional-second rounding.
+``exp`` and ``iat`` plus the maximum configurable request-object age (currently
+3,600 seconds), including clock-skew leeway and fractional-second rounding. This
+prevents a later increase to ``request_object_max_age`` from reopening a
+consumed request.
 
 Upgrading from the pre-federation schema applies migration 0002. It revokes
 existing grants, clears pending flows and consent, and requires fresh
