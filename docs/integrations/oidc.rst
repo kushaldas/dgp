@@ -108,13 +108,15 @@ automatic registration, HTTPS redirects, authorization code, and
 are supported by the shared Grindvakt implementation. Cached registrations are
 bound to the application revision and expire at the earlier of ``rp_cache_ttl``
 or the signed trust-chain deadline. Editing the application deletes its cache.
-UserInfo encryption settings are rejected until the endpoint supports them;
-cached registrations are checked too. Federated UserInfo requires an unexpired,
-current registration.
+Explicit ID token signing requirements must match the OP's signing algorithm
+(``ES256``, or ``RS256`` with ``legacy_crypto``). Signed or encrypted UserInfo
+settings are rejected until the endpoint supports them; cached registrations
+are checked too. Federated UserInfo requires an unexpired, current registration.
 
 Signed request objects require the RP issuer, this OP as audience, ``iat``,
 ``exp``, and a single-use ``jti`` or nonce. Conflicting signed and outer values
-are rejected. Client assertions are verified against the resolved RP keys and
+are rejected, and a registered ``request_object_signing_alg`` constrains the
+accepted signature algorithm. Client assertions are verified against the resolved RP keys and
 their ``jti`` values are atomically consumed in the shared Valkey replay store.
 Pairwise RPs must register one
 redirect sector or a valid ``sector_identifier_uri`` containing every redirect;
@@ -126,12 +128,15 @@ keyed token digests, never tokens or claims. If Valkey is unavailable, issuance
 fails closed and ``/status`` reports unavailable; durable grants remain in
 PostgreSQL and a failed replay write does not consume their artifacts. Configure
 Valkey with persistent AOF and ``appendfsync always`` so acknowledged markers
-survive an unclean restart. Request-object markers include clock-skew leeway
-and fractional-second rounding.
+survive an unclean restart. Request-object markers expire at the earlier of
+``exp`` and ``iat + request_object_max_age``, including clock-skew leeway and
+fractional-second rounding.
 
 Upgrading from the pre-federation schema applies migration 0002. It revokes
 existing grants, clears pending flows and consent, and requires fresh
 authorization because legacy grants lack the original RP subject binding.
+Migration 0003 clears cached RP registrations that did not retain signed
+response requirements; the next authorization must resolve their trust again.
 
 ``ca_pem`` may extend normal Web PKI trust for a private federation. It is public
 CA material, limited to 64 KiB, and must not contain private keys. Trust-anchor

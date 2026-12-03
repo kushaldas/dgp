@@ -467,6 +467,14 @@ async fn unpack_request_object(
         .with_audience(issuer)
         .with_max_age(max_age)
         .require_exp();
+    let validation = match client.response_policy.request_object_signing_alg.as_deref() {
+        Some(algorithm) => {
+            validation.with_allowed_algorithms(vec![algorithm.parse().map_err(|_| {
+                OAuthError::invalid_request("unsupported request object signing algorithm")
+            })?])
+        }
+        None => validation,
+    };
     let claims = grindvakt::jwt::verify_with_jwks(keys, &request, &validation)
         .map_err(|_| OAuthError::invalid_request("invalid request object"))?;
     if claims.extra.get("client_id").and_then(Value::as_str) != Some(client.client_id.as_str()) {
@@ -509,15 +517,18 @@ async fn unpack_request_object(
         .ok_or_else(|| OAuthError::invalid_request("request object has no replay identifier"))?;
     let expiry = claims
         .exp
-        // NumericDate may contain fractional seconds. Retain the marker through
-        // the validator's entire acceptance window, rounding up conservatively.
-        .map(|value| {
-            value
-                .as_secs()
-                .saturating_add(validation.leeway)
-                .saturating_add(1)
-        })
+        .map(|value| value.as_secs())
         .ok_or_else(|| OAuthError::invalid_request("request object has no expiry"))?;
+    let age_deadline = claims
+        .iat
+        .map(|value| value.as_secs().saturating_add(max_age))
+        .ok_or_else(|| OAuthError::invalid_request("request object has no issued-at time"))?;
+    // Both exp and max_age limit acceptance. Bound retained state even when exp
+    // is years away, keeping leeway and rounding past fractional/inclusive ends.
+    let expiry = expiry
+        .min(age_deadline)
+        .saturating_add(validation.leeway)
+        .saturating_add(1);
     let hash = security::token_hash(&format!("{}:{request_id}", client.client_id));
     let now = Utc::now().timestamp().max(0) as u64;
     let consumed = replay
@@ -1446,4 +1457,137 @@ async fn mint(
             None,
         )
         .await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grindvakt::jose_rs::jwt::{Claims, Validation};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct RecordingReplay(Mutex<Vec<u64>>);
+
+    #[async_trait::async_trait]
+    impl TokenUseStore for RecordingReplay {
+        async fn consume(&self, _: &str, ttl: u64) -> Result<bool, String> {
+            self.0.lock().unwrap().push(ttl);
+            Ok(true)
+        }
+    }
+
+    fn request_client(key: &grindvakt::SigningKey) -> Client {
+        let mut jwk = key.public_jwk();
+        // The optional JWK alg must not substitute for the registration policy.
+        jwk.alg = None;
+        serde_json::from_value(json!({
+            "client_id": "https://rp.example", "redirect_uris": ["https://rp.example/cb"],
+            "jwks": {"keys": [jwk]}
+        }))
+        .unwrap()
+    }
+
+    fn signed_request(
+        key: &grindvakt::SigningKey,
+        iat: Value,
+        exp: Value,
+    ) -> Vec<(String, String)> {
+        let claims: Claims = serde_json::from_value(json!({
+            "iss": "https://rp.example", "aud": "https://op.example",
+            "iat": iat, "exp": exp, "jti": "request-id",
+            "client_id": "https://rp.example", "response_type": "code",
+            "redirect_uri": "https://rp.example/cb", "scope": "openid"
+        }))
+        .unwrap();
+        vec![
+            ("client_id".into(), "https://rp.example".into()),
+            (
+                "request".into(),
+                grindvakt::jwt::sign(key, &claims, Some("oauth-authz-req+jwt")).unwrap(),
+            ),
+        ]
+    }
+
+    #[tokio::test]
+    async fn request_object_enforces_registered_algorithm_without_jwk_alg() {
+        let jwk = grindvakt::jose_rs::jwk::generate_rsa(2048).unwrap();
+        let now = Utc::now().timestamp();
+        for algorithm in ["PS256", "RS256"] {
+            let key = grindvakt::signing_key_from_jwk_json(
+                &json!(jwk).to_string(),
+                Some(algorithm),
+                Some("rp-key"),
+            )
+            .unwrap();
+            let mut client = request_client(&key);
+            for registered in [
+                None,
+                Some("PS256"),
+                Some("RS256"),
+                Some("none"),
+                Some("unknown"),
+            ] {
+                client.response_policy.request_object_signing_alg = registered.map(str::to_owned);
+                let replay = RecordingReplay::default();
+                let result = unpack_request_object(
+                    &replay,
+                    &mut signed_request(&key, json!(now), json!(now + 120)),
+                    &client,
+                    "https://op.example",
+                    300,
+                )
+                .await;
+                let allowed = registered.is_none_or(|value| value == algorithm);
+                assert_eq!(
+                    result.is_ok(),
+                    allowed,
+                    "signed {algorithm}, registered {registered:?}"
+                );
+                assert_eq!(replay.0.lock().unwrap().len(), usize::from(allowed));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn request_object_replay_ttl_tracks_the_earliest_validation_deadline() {
+        let jwk = grindvakt::jose_rs::jwk::generate_ec("P-256").unwrap();
+        let key = grindvakt::signing_key_from_jwk_json(
+            &json!(jwk).to_string(),
+            Some("ES256"),
+            Some("rp-key"),
+        )
+        .unwrap();
+        let client = request_client(&key);
+        let now = Utc::now().timestamp().max(0) as u64;
+        let leeway = Validation::new().leeway;
+        // Include already-expired, fractional and future-issued requests, and
+        // long expirations that must never create years of replay state.
+        for (iat, exp) in [
+            (json!(now - 20), json!(now + 10)),
+            (json!(now - 20), json!(now as f64 - 10.5)),
+            (json!(now - 20), json!(now + 31_536_000)),
+            (json!(now as f64 - 20.25), json!(now + 31_536_000)),
+            (json!(now as f64 + 30.75), json!(now + 31_536_000)),
+        ] {
+            let deadline =
+                (exp.as_f64().unwrap() as u64).min(iat.as_f64().unwrap() as u64 + 300) + leeway + 1;
+            let replay = RecordingReplay::default();
+            let before = Utc::now().timestamp() as u64;
+            unpack_request_object(
+                &replay,
+                &mut signed_request(&key, iat, exp),
+                &client,
+                "https://op.example",
+                300,
+            )
+            .await
+            .unwrap();
+            let after = Utc::now().timestamp() as u64;
+            let ttl = replay.0.lock().unwrap()[0];
+            assert!(
+                (deadline - after..=deadline - before).contains(&ttl),
+                "TTL {ttl}, deadline {deadline}"
+            );
+        }
+    }
 }

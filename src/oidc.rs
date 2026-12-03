@@ -865,8 +865,28 @@ fn validate_federation_response_policy(
     Ok(())
 }
 
-/// Revalidate snapshots written by earlier application versions before use.
-fn decode_federation_client(value: Value) -> Result<Client, ApiError> {
+/// Check raw signing requirements that Grindvakt's ResponsePolicy does not retain.
+fn validate_federation_signing_policy(metadata: &Value, app: &Application) -> Result<(), ApiError> {
+    let signing_algorithm = if app.config.legacy_crypto {
+        "RS256"
+    } else {
+        "ES256"
+    };
+    if metadata
+        .get("id_token_signed_response_alg")
+        .is_some_and(|value| value.as_str() != Some(signing_algorithm))
+    {
+        return Err(ApiError::Invalid("unsupported ID token signing algorithm"));
+    }
+    if metadata.get("userinfo_signed_response_alg").is_some() {
+        return Err(ApiError::Invalid("signed UserInfo is not supported"));
+    }
+    Ok(())
+}
+
+/// Revalidate retained policy requirements on every cached registration read.
+fn decode_federation_client(value: Value, app: &Application) -> Result<Client, ApiError> {
+    validate_federation_signing_policy(&value, app)?;
     let client: Client = serde_json::from_value(value).map_err(|_| ApiError::Unavailable)?;
     validate_federation_response_policy(&client.response_policy)?;
     Ok(client)
@@ -892,7 +912,7 @@ async fn resolve_federation_client(
     )
     .await?
     {
-        return decode_federation_client(row.try_get("", "client")?);
+        return decode_federation_client(row.try_get("", "client")?, app);
     }
 
     let http = crate::outbound::client_with_ca_pem(config.ca_pem.as_deref().map(str::as_bytes))
@@ -963,6 +983,7 @@ async fn resolve_federation_client(
         .cloned()
         .collect::<Vec<_>>()
         .join(" ");
+    validate_federation_signing_policy(metadata, app)?;
     let response_policy: grindvakt::client::ResponsePolicy =
         serde_json::from_value(metadata.clone())
             .map_err(|_| ApiError::Invalid("invalid relying party response policy"))?;
@@ -1033,10 +1054,16 @@ async fn resolve_federation_client(
         .filter(|expiry| *expiry > now)
         .ok_or(ApiError::Invalid("federation trust has expired"))?;
     let expiry = now.saturating_add(config.rp_cache_ttl).min(trust_expiry);
+    // Keep the supported raw requirement alongside the Client projection so
+    // cache reads can enforce it too. Migration 0003 clears older lossy records.
+    let mut snapshot = json!(client);
+    if let Some(algorithm) = metadata.get("id_token_signed_response_alg") {
+        snapshot["id_token_signed_response_alg"] = algorithm.clone();
+    }
     sql::exec(
         &state.db,
         "INSERT INTO oauth_federation_client(oauth_client_id,entity_id,client,template_revision,expires_at) VALUES($1,$2,$3,$4,to_timestamp($5)) ON CONFLICT(oauth_client_id,entity_id) DO UPDATE SET client=EXCLUDED.client,template_revision=EXCLUDED.template_revision,expires_at=EXCLUDED.expires_at",
-        vec![app.id.into(), entity_id.into(), json!(client).into(), app.revision.into(), (expiry as i64).into()],
+        vec![app.id.into(), entity_id.into(), snapshot.into(), app.revision.into(), (expiry as i64).into()],
     )
     .await?;
     Ok(client)
@@ -1055,7 +1082,7 @@ async fn cached_federation_client<C: ConnectionTrait>(
     )
     .await?
     .ok_or(ApiError::Unauthorized)?;
-    decode_federation_client(row.try_get("", "client")?)
+    decode_federation_client(row.try_get("", "client")?, app)
 }
 
 /// Client snapshots are created while holding the same graph lock as registration changes.
