@@ -469,12 +469,10 @@ async fn enroll(
     groups::lock_graph(&tx).await?;
     let access = actor.access(&tx).await?;
     access.write("idm_oauth2_account_admins")?;
-    if groups::memberships(&tx, *id)
-        .await?
-        .iter()
-        .any(|g| g.name == "idm_high_privilege")
-        && !access.has("idm_people_admins")
-    {
+    // Binding an external subject is a credential write: same privilege and silo
+    // boundary as resets.
+    let peer = crate::auth::account_write(&tx, &access, *id).await?;
+    if groups::privileged(&tx, *id).await? && !peer && !access.has("idm_people_admins") {
         return Err(ApiError::Forbidden);
     }
     credentials::live_person(&tx, *id).await?;

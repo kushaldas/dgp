@@ -61,7 +61,7 @@ static int membership_callback(void *retval, void *data, va_list args) {
     gid_t *groups = va_arg(args, gid_t *);
     int capacity = va_arg(args, int);
     int *count = va_arg(args, int *);
-    json_object *value = lookup("accounts", name);
+    json_object *value = lookup("accounts", name, "name");
     if (!value) return NS_NOTFOUND;
     /* A cached local account has no remote memberships. Preserve the native
      * local group database instead of reporting an empty successful result. */
@@ -69,13 +69,16 @@ static int membership_callback(void *retval, void *data, va_list args) {
         json_object_put(value);
         return NS_NOTFOUND;
     }
+    json_object *list;
+    size_t size;
+    if (!memberships(value, name, &list, &size)) {
+        json_object_put(value);
+        return NS_NOTFOUND;
+    }
     append_group(primary, groups, capacity, count);
-    json_object *memberships = json_object_object_get(value, "groups");
-    size_t size = memberships ? json_object_array_length(memberships) : 0;
     for (size_t i = 0; i < size; ++i) {
-        json_object *group = json_object_array_get_idx(memberships, i);
-        gid_t gid = (gid_t)json_object_get_int64(json_object_object_get(group, "gidnumber"));
-        if (gid != primary) append_group(gid, groups, capacity, count);
+        gid_t gid;
+        if (membership_gid(list, i, &gid) && gid != primary) append_group(gid, groups, capacity, count);
     }
     json_object_put(value);
     return NS_SUCCESS;

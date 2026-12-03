@@ -1,6 +1,9 @@
 //! Domain settings, immutable name memorials and the public directory projection.
 
-use crate::{api::AppState, auth::Operator, error::ApiError, groups, security::Secrets, sql};
+use crate::{
+    api::AppState, auth::Operator, domain::EntrySelector, error::ApiError, groups,
+    security::Secrets, sql,
+};
 use chrono::{DateTime, Utc};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
 use serde::Deserialize;
@@ -362,7 +365,9 @@ async fn public_entry(state: &AppState, entry: &str, kind: &str) -> Result<Value
     if entry.len() > 64 {
         return Err(ApiError::NotFound);
     }
-    let row = sql::one(&state.db,"SELECT id,name FROM directory_entry WHERE kind=$1 AND deleted_at IS NULL AND (id::text=$2 OR name=$2)",vec![kind.into(),entry.to_ascii_lowercase().into()]).await?.ok_or(ApiError::NotFound)?;
+    let entry = entry.to_ascii_lowercase();
+    let (column, value) = EntrySelector::parse(&entry).bind("id", "name", None);
+    let row = sql::one(&state.db,&format!("SELECT id,name FROM directory_entry WHERE kind=$1 AND deleted_at IS NULL AND {column}=$2"),vec![kind.into(),value]).await?.ok_or(ApiError::NotFound)?;
     let id: Uuid = row.try_get("", "id")?;
     let mut result = json!({"uuid":id,"name":row.try_get::<String>("","name")?});
     if kind == "person" {

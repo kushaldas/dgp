@@ -160,7 +160,6 @@ def test_oidc_pkce_code_refresh_and_live_claims(api, anonymous, oidc, base_url):
     assert response.status == 200, response.text()
     next_tokens = response.json()
     assert verify_id(anonymous, app, next_tokens['id_token'], base_url)[1]['name'] == 'Changed display name'
-    assert refresh(anonymous, app, tokens['refresh_token']).status == 400
     assert info(anonymous, app, next_tokens['refresh_token']).status == 401
     # A narrowed refresh cannot regain email at UserInfo or introspection.
     response = refresh(anonymous, app, next_tokens['refresh_token'], scope='openid')
@@ -168,7 +167,30 @@ def test_oidc_pkce_code_refresh_and_live_claims(api, anonymous, oidc, base_url):
     narrow = response.json()
     assert set(info(anonymous, app, narrow['access_token']).json()) == {'sub'}
     assert inspect(anonymous, app, narrow['access_token'])['scope'] == 'openid'
+    # A rejected refresh request does not burn the presented token.
     assert refresh(anonymous, app, narrow['refresh_token'], scope='openid email').status == 400
+    response = refresh(anonymous, app, narrow['refresh_token'], scope='openid')
+    assert response.status == 200, response.text()
+    latest = response.json()
+    # Replaying a rotated refresh token retires the whole grant, including the
+    # newest refresh token and every access token issued from it.
+    assert refresh(anonymous, app, tokens['refresh_token']).status == 400
+    assert refresh(anonymous, app, latest['refresh_token'], scope='openid').status == 400
+    assert not inspect(anonymous, app, latest['access_token'])['active']
+    assert info(anonymous, app, latest['access_token']).status == 401
+
+
+def test_refresh_replay_from_another_client_does_not_revoke(api, anonymous, oidc):
+    app, account, group = oidc
+    other = create_client(api, group)
+    code, verifier, _ = authorize(anonymous, app)
+    tokens = exchange(anonymous, app, code, verifier).json()
+    rotated = refresh(anonymous, app, tokens['refresh_token'])
+    assert rotated.status == 200, rotated.text()
+    # Only the RP the grant was issued to can trigger family revocation.
+    assert refresh(anonymous, other, tokens['refresh_token']).status == 400
+    assert inspect(anonymous, app, rotated.json()['access_token'])['active']
+    assert refresh(anonymous, app, rotated.json()['refresh_token']).status == 200
 
 
 def test_oidc_consent_binding_scope_change_and_logout(api, anonymous, oidc, playwright, base_url):

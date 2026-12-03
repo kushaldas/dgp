@@ -30,7 +30,7 @@ def ldap(command, *args, dn=None, password=None, expected=0, input=None, env=Non
         if command == 'ldapsearch': auth += ['-o', 'ldif-wrap=no']
         result = subprocess.run([command, '-x', '-H', URI, *auth, *args], env=env or ENV,
                                 input=input, text=True, capture_output=True, timeout=20)
-    assert result.returncode == expected, result.stderr
+    assert expected is None or result.returncode == expected, result.stderr
     return result.stdout
 
 
@@ -59,6 +59,18 @@ def test_ldap_tls_projection_filters_compare_and_read_only(api, person, machine_
     assert person['name'] in ldap('ldapsearch', '-LLL', '-b', f"uuid={person['uuid']},{BASE}", '-s', 'base', '(class=*)', 'name')
     assert 'entryuuid:' in mapped and 'cn: Test Person' in mapped and 'pwdchangedtime:' in mapped
     assert ldap('ldapsearch', '-LLL', '-b', BASE, f"(&(name={person['name']})(mail=primary@example.com))", '+') == ''
+    # Cheap filters narrow candidates in SQL; results match in-memory evaluation.
+    posix_only = ldap('ldapsearch', '-LLL', '-b', BASE, f"(&(objectClass=posixAccount)(uid={person['name'].upper()}))", 'name')
+    assert f"name: {person['name']}" in posix_only
+    either = ldap('ldapsearch', '-LLL', '-b', BASE, f"(|(entryUUID={person['uuid']})(uid=nobody-{uuid4().hex}))", 'name')
+    assert f"name: {person['name']}" in either
+    assert ldap('ldapsearch', '-LLL', '-b', BASE, f"(uid=missing-{uuid4().hex})") == ''
+    assert ldap('ldapsearch', '-LLL', '-b', BASE, f"(&(objectClass=group)(uid={person['name']}))") == ''
+    domain = ldap('ldapsearch', '-LLL', '-b', BASE, '(objectClass=domain)', 'name')
+    assert domain.count('dn: ') == 1 and f"dn: {BASE}" in domain
+    # Anonymous binds have capped result limits even when the client asks for more.
+    capped = ldap('ldapsearch', '-LLL', '-b', BASE, '(class=*)', '-z', '1000', 'name', expected=None)
+    assert capped.count('dn: ') <= 100
     target = f"spn={person['name']}@{DOMAIN},{BASE}"
     ldap('ldapcompare', target, 'displayname:Test Person', expected=6)
     ldap('ldapcompare', target, 'mail:primary@example.com', expected=16)
@@ -143,8 +155,8 @@ def test_ldap_unix_password_revocation_and_softlock(api, person, machine_passwor
         assert api.put(f"/api/v1/entries/{person['uuid']}/unix-password", data={'password': PASSWORD}).status == 204
         assert connection.bind(person['name'], 'wrong') == 49
         assert connection.bind(person['name'], PASSWORD) == 49
-        failures, delay = db.execute("SELECT failures,locked_until-now()<=interval '2 seconds' FROM unix_password WHERE entry_id=%s", (person['uuid'],)).fetchone()
-        assert failures == 1 and delay
+        failures, unlocked = db.execute("SELECT failures,locked_until IS NULL FROM unix_password WHERE entry_id=%s", (person['uuid'],)).fetchone()
+        assert failures == 1 and unlocked
         assert api.post(f"/api/v1/persons/{person['uuid']}/softlock-reset").status == 204
         assert connection.bind(person['name'], PASSWORD) == 0
     finally: connection.close()

@@ -69,8 +69,12 @@ def test_unix_maps_spn_lookup_password_offline_and_home_stability(api,person,hos
     raw=provider.cache.get('accounts:'+person['uuid'],300)
     assert raw['name']==person['name'] and 'directory_groups' not in raw
     config['uid_attr_map']='name'
-    assert provider.lookup('accounts',person['uuid'])['name']==person['name']
-    assert provider.lookup('accounts',person['uuid'])['home']==value['home']
+    assert provider.lookup('accounts',person['name'])['uuid']==person['uuid']
+    assert provider.lookup('accounts',person['name'])['home']==value['home']
+    # Name lookups never accept another spelling, UUID or number of the account.
+    for alias in (name, person['uuid']):
+        with pytest.raises(ApiError):provider.lookup('accounts',alias)
+    with pytest.raises(ApiError):provider.lookup('accounts',str(value['gidnumber']),by='name')
 
 
 def test_unix_maps_local_collisions_never_gain_remote_membership(api,person,host,tmp_path,monkeypatch):

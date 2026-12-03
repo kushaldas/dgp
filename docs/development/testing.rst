@@ -172,6 +172,12 @@ authority withdrawal during outbound calls, fresh step-up, source ownership,
 persistent limits, private CLI inputs, experimental enrollment and downstream
 browser OAuth continuation. No provider token or user secret is a test artifact.
 
+These providers, and the trust anchor in ``tests/test_oidc_federation_op.py``,
+are on the private Compose network. The application refuses non-public
+outbound destinations by default, so ``scripts/test.sh`` and
+``scripts/test-ui.sh`` export ``DGP_OUTBOUND_ALLOW_PRIVATE_NETWORKS=true`` for
+the disposable stack. Set it yourself if you start the test stack by hand.
+
 Custom directory acceptance
 ---------------------------
 

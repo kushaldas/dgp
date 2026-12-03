@@ -90,6 +90,25 @@ def test_extensions_live_field_projection_and_target_membership(api, anonymous, 
     assert 'legal_name' not in anonymous.get('/api/v1/persons/'+target['uuid']).json()
 
 
+def test_extensions_class_removal_does_not_reveal_hidden_values(api, anonymous, person, catalog):
+    public, private, cls = catalog
+    account = enroll(api, anonymous, person); login(anonymous, account); login(anonymous, account, reauth=True)
+    receiver = create_group(api)
+    assert replace_members(api, receiver, [person['uuid']]).status == 200
+    definition(api, 'profile', {'description': 'Class support', 'receiver': receiver['uuid'], 'target': {'kind': 'person'},
+                                'read': [public['name']], 'write': [public['name']], 'assign_classes': True})
+    hidden = api.post('/api/v1/persons', data={'name': 'ext_' + uuid4().hex, 'display_name': 'Hidden value'}).json()
+    absent = api.post('/api/v1/persons', data={'name': 'ext_' + uuid4().hex, 'display_name': 'No value'}).json()
+    extension(api, hidden, catalog)
+    path = '/api/v1/entries/' + absent['uuid'] + '/extensions'
+    assert api.patch(path, data={'revision': 0, 'classes': [cls['name']], 'attributes': {public['name']: 'Alpha'}}).status == 200
+    # The same response whether or not an unreadable value is stored.
+    for target in (hidden, absent):
+        path = '/api/v1/entries/' + target['uuid'] + '/extensions'
+        assert anonymous.patch(path, data={'revision': 1, 'classes': [], 'attributes': {public['name']: None}}).status == 403
+        assert api.get(path).json()['revision'] == 1
+
+
 def test_extensions_schema_and_profile_admin_separation(api,anonymous,person,catalog):
     account=enroll(api,anonymous,person);login(anonymous,account)
     grant(api,person,'idm_schema_admins')

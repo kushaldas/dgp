@@ -31,7 +31,8 @@ def test_credential_rename_preserves_consumed_codes(api,anonymous,person,playwri
     assert api.get('/api/v1/persons/'+person['uuid']+'/credentials').json()[0]['label']=='My authenticator'
     with device_client(playwright,base_url) as other:
         assert other.post('/api/v1/auth/start',data={'name':person['name']}).status==200
-        assert other.post('/api/v1/auth/totp',data={'code':consumed}).status==401
+        assert other.post('/api/v1/auth/totp',data={'code':consumed}).status==200
+        assert other.post('/api/v1/auth/password',data={'password':account['password']}).status==401
     assert db.execute('SELECT count(*) FROM auth_event WHERE person_id=%s AND event=%s',(person['uuid'],'credential.updated')).fetchone()[0]==1
 
 
@@ -54,7 +55,8 @@ def test_credential_recovery_codes_commit_cancel_revoke(api,anonymous,person,pla
     assert update(anonymous,edit,'/commit').status==200
     with device_client(playwright,base_url) as other:
         assert other.post('/api/v1/auth/start',data={'name':person['name']}).status==200
-        assert other.post('/api/v1/auth/totp',data={'code':codes.pop()}).status==401
+        assert other.post('/api/v1/auth/totp',data={'code':codes.pop()}).status==200
+        assert other.post('/api/v1/auth/password',data={'password':account['password']}).status==401
 
 
 def test_credential_password_preserves_totp_and_revokes_sessions(api,anonymous,person,playwright,base_url,db):
@@ -77,7 +79,8 @@ def test_credential_password_preserves_totp_and_revokes_sessions(api,anonymous,p
     with device_client(playwright,base_url) as other:login(other,account,code=otp(account['secret'],1))
     with device_client(playwright,base_url) as other:
         assert other.post('/api/v1/auth/start',data={'name':person['name']}).status==200
-        assert other.post('/api/v1/auth/totp',data={'code':consumed}).status==401
+        assert other.post('/api/v1/auth/totp',data={'code':consumed}).status==200
+        assert other.post('/api/v1/auth/password',data={'password':account['password']}).status==401
 
 
 def test_credential_changes_enforce_scope_and_add_only(api,anonymous,person,playwright,base_url):

@@ -24,14 +24,19 @@ selinux = true # automatically inactive when SELinux is absent
 tasks_socket_path = "/run/dgp/unixd-tasks.sock"
 tasks_state_path = "/var/lib/dgp-unixd-tasks"
 default_shell = "/bin/sh"
+# Directory UIDs/GIDs below this are ignored so they cannot land in system ranges.
+# An account whose number is also a local group's GID is always ignored.
+min_id = 1000
 
 [provider]
 pam_allowed_login_groups = ["linux_users"]
-# Required only if anonymous directory reads have been disabled.
+# Required only if anonymous directory reads have been disabled. The file must be
+# a regular file owned by the reading user with no group/other access (mode 0600).
 # service_account_token_path = "/etc/dgp/unixd-token"
 
 # Add this directory group's members to an existing local group without changing
 # /etc/group. The source group must be POSIX-enabled; UUIDs avoid rename ambiguity.
+# A UUID selector matches only that group's UUID, never a group's name.
 # [[provider.map_group]]
 # local = "libvirt"
 # with = "virt-admins"

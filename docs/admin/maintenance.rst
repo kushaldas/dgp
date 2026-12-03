@@ -50,6 +50,19 @@ During a planned maintenance window, stop the application and use::
 Check readiness and relevant authentication/integration flows afterward. Do not
 remove data or secrets volumes to repair a migration or index problem.
 
+Expired OAuth state
+-------------------
+
+Each application process deletes expired OAuth pending flows, codes, tokens and
+grants at most once a minute, an hour after they expire. Consumed refresh
+tokens stay until their grant expires, so a replay can still be detected. To
+prune on demand, for example after a long outage, run::
+
+    docker compose run --rm migrate database prune
+
+The command deletes in bounded batches until nothing expired remains. It does
+not take the directory lock and is safe while the application is running.
+
 Changing the public origin
 --------------------------
 

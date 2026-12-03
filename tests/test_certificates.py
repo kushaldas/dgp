@@ -20,7 +20,7 @@ def certificate_files(tmp_path, key=None, subject='Client device', trusted=True,
     key = key or rsa.generate_private_key(public_exponent=65537, key_size=2048)
     if trusted:
         ca = x509.load_pem_x509_certificate(Path('/run/dgp/ca.crt').read_bytes())
-        issuer_key = serialization.load_pem_private_key(Path('/run/dgp/ca.key').read_bytes(), password=None)
+        issuer_key = serialization.load_pem_private_key(Path('/run/dgp-ca/ca.key').read_bytes(), password=None)
         issuer = ca.subject
     else:
         issuer_key = key
@@ -82,6 +82,24 @@ def test_certificate_key_binding_readonly_and_live_revocation(api, anonymous, pe
         assert api.delete(f"/api/v1/entries/{person['uuid']}/certificates/{enrolled['uuid']}").status == 204
         assert request(client)[0] == 401  # Same TLS connection, newly revoked mapping.
     finally: client.close()
+
+
+def test_certificate_admins_cannot_bind_keys_to_privileged_accounts(api, anonymous, person, person_data, tmp_path):
+    from test_auth import enroll, login
+    operator = enroll(api, anonymous, person)
+    grant(api, person, 'idm_client_certificate_admins')
+    login(anonymous, operator)
+    login(anonymous, operator, reauth=True)
+    privileged = api.post('/api/v1/persons', data=dict(person_data, name='privileged_' + uuid4().hex)).json()
+    ordinary = api.post('/api/v1/persons', data=dict(person_data, name='ordinary_' + uuid4().hex)).json()
+    grant(api, privileged, 'idm_people_admins')
+    cert = certificate_files(tmp_path)
+    response = anonymous.post(f"/api/v1/entries/{privileged['uuid']}/certificates", data={'label':'Client device','certificate_pem':cert['certificate'].read_text()})
+    assert response.status == 403
+    assert api.get(f"/api/v1/entries/{privileged['uuid']}/certificates").json()['items'] == []
+    enroll_certificate(anonymous, ordinary, cert)
+    # Binding one's own key grants nothing new.
+    enroll_certificate(anonymous, person, certificate_files(tmp_path))
 
 
 def test_certificate_renewal_uses_public_key_not_subject_or_serial(api, person, tmp_path):

@@ -85,7 +85,8 @@
     </section>
     <section id="oauth-consent" class="narrow" hidden>
       <p class="eyebrow">APPLICATION ACCESS</p><h1>Connect to <span id="oauth-application"></span></h1>
-      <p>Requesting application: <span id="oauth-client-id"></span></p>
+      <p>Requesting application: <strong id="oauth-client-id"></strong></p>
+      <p id="oauth-federation" hidden>This application is not registered in this directory. A federation trust authority vouched for it, and the name above is the one it gave for itself. Check the address above before you continue. It is signing in through <span id="oauth-federation-op"></span>.</p>
       <p>This application requests access to:</p><ul id="oauth-scopes"></ul>
       <div class="actions"><button id="oauth-approve" class="primary">Allow access</button><button id="oauth-deny">Decline</button></div>
     </section>

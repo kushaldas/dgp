@@ -43,6 +43,8 @@ impl PeerCapacity {
         })
     }
     fn try_acquire(self: &Arc<Self>, peer: IpAddr) -> Option<PeerPermit> {
+        // One IPv6 /64 is one source; per-address slots would be trivially multiplied.
+        let peer = crate::auth_rate::peer_key(peer);
         let mut active = self
             .active
             .lock()
@@ -446,6 +448,28 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .contains_key(&first)
+        );
+    }
+
+    #[test]
+    fn peer_capacity_aggregates_ipv6_prefix() {
+        let capacity = PeerCapacity::new();
+        let _permits = (0..PEER_CONNECTION_LIMIT)
+            .map(|index| {
+                capacity
+                    .try_acquire(format!("2001:db8:5:6::{:x}", index + 1).parse().unwrap())
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            capacity
+                .try_acquire("2001:db8:5:6:ffff::1".parse().unwrap())
+                .is_none()
+        );
+        assert!(
+            capacity
+                .try_acquire("2001:db8:5:7::1".parse().unwrap())
+                .is_some()
         );
     }
 }

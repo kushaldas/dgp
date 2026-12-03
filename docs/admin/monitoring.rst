@@ -58,8 +58,11 @@ What spans contain
 
 HTTP spans carry method, matched route template and status. SQL spans carry
 static operation names, without SQL text or parameters. Request query values,
-credentials and bodies are excluded. Incoming W3C ``traceparent`` and
-``tracestate`` provide correlation.
+credentials and bodies are excluded. An incoming W3C ``traceparent`` provides
+correlation only: its trace and parent span IDs are kept, but its sampling flag
+is ignored (requests are always recorded, so a client cannot hide its own
+requests) and incoming ``tracestate`` is discarded. Clients can still choose the
+trace ID, so do not treat a trace ID as proof of request origin.
 
 The exporter uses a bounded queue and bounded shutdown. Collector failure does
 not block directory requests; traces can be dropped during an outage. Monitor

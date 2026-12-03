@@ -111,6 +111,11 @@ pub async fn update(
     if !access.writable {
         return Err(ApiError::Forbidden);
     }
+    // Validity, name and mail changes can disable or redirect recovery for an
+    // account; people administration may not reach into the platform silo.
+    if access.person != Some(id) {
+        crate::auth::account_write(&tx, &access, id).await?;
+    }
     if !access.has("idm_people_admins") {
         let same_identity = current.name == input.name
             && current.display_name == input.display_name
@@ -127,10 +132,7 @@ pub async fn update(
                 return Err(ApiError::Forbidden);
             }
         } else {
-            let high = crate::groups::memberships(&tx, id)
-                .await?
-                .iter()
-                .any(|g| g.name == "idm_high_privilege");
+            let high = crate::groups::privileged(&tx, id).await?;
             if high || !access.has("idm_service_desk") || !same_identity || !same_mail {
                 return Err(ApiError::Forbidden);
             }
@@ -177,6 +179,9 @@ pub async fn recycle(
         "idm_people_admins"
     })?;
     let current = locked(&tx, id, revision, revive).await?;
+    if !revive {
+        crate::auth::account_write(&tx, &access, id).await?;
+    }
     let mut model: person::ActiveModel = current.into();
     let now = Utc::now();
     model.deleted_at = Set(if revive { None } else { Some(now) });

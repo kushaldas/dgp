@@ -66,6 +66,20 @@ calling NSS. Local names and numeric IDs take precedence unless an administrator
 explicitly configures an override. A remote numeric collision cannot silently
 turn a directory user into a local account.
 
+Name and ID lookups are separate. ``getpwnam`` and ``getgrnam`` match only the
+presented name: a UID, GID, UUID, or (with ``uid_attr_map = "name"``) an SPN never
+resolves as a login name. ``getpwuid`` and ``getgrgid`` match only the number. The
+NSS module also discards any answer whose name or number differs from the request,
+and any record with malformed fields or an ID outside ``0..4294967294``.
+
+An account's number is also its primary GID. The daemon ignores a directory account
+whose number equals a local group's GID (for example ``docker`` or ``shadow``),
+even when no local user has that UID. It also ignores directory accounts and groups,
+and drops supplementary memberships, numbered below ``min_id`` (default ``1000``).
+Raise ``min_id`` when local accounts or groups use higher numbers that are not
+listed in ``/etc/passwd`` or ``/etc/group``. Directory synchronization sources can
+assign only numbers from 1000 upward.
+
 For a dedicated PAM service the minimal stack is::
 
     auth required pam_dgp.so
@@ -112,7 +126,8 @@ account socket operations; public NSS/SSH lookup uses the local read socket.
 The public socket captures kernel peer credentials before reading request data.
 Each non-root UID may use at most eight workers, all non-root callers share 56 of
 the 64 global workers, and eight slots remain available to root PAM/session work.
-An incomplete newline-delimited request is discarded after two seconds. These
+A peer has two seconds in total to deliver its newline-delimited request, and two
+seconds to accept the response; slow trickling does not extend either deadline. These
 admission limits do not change which lookup commands are public or which password
 and session commands require UID 0.
 
@@ -142,7 +157,9 @@ A local group can include a directory group's members without modifying
     local = "libvirt"
     with = "virt-admins"
 
-The source must be a POSIX directory group, selected by name, SPN or UUID. The local
+The source must be a POSIX directory group, selected by name, SPN or UUID. A UUID
+selector, here and in ``pam_allowed_login_groups``, matches only the group's UUID,
+never a group whose name looks like that UUID. The local
 group retains its number, name and existing members. Multiple sources can map to
 one local group. Local members survive directory failure; remote members follow
 normal refresh/offline bounds. These mapped OS groups do not count as directory

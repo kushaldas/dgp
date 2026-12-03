@@ -2,7 +2,7 @@
 use crate::{
     api::AppState,
     auth::{Access, Operator},
-    auth_rate,
+    auth_rate::{self, Verdict},
     credentials::Mfa,
     error::ApiError,
     groups,
@@ -114,84 +114,119 @@ pub(super) async fn bind(
     }
     let (name, application) = split_dn(&bind.dn, base)?;
     let name = account_name(name, &state.origin)?;
+    let peer = Some(peer);
+    // Reads, admission and hold checks commit before any password KDF, so a rejected
+    // bind keeps its rate-limit evidence and the KDF never runs under the graph lock.
     let tx = state.db.begin().await?;
-    groups::lock_graph(&tx).await?;
     passwords_allowed(&tx).await?;
-    let row=sql::one(&tx,"SELECT id FROM person WHERE (name=$1 OR id::text=$1) AND deleted_at IS NULL AND (valid_from IS NULL OR valid_from<=now()) AND (expires_at IS NULL OR expires_at>now())",vec![name.into()]).await?.ok_or(ApiError::Unauthorized)?;
+    let (column, value) = crate::domain::EntrySelector::parse(&name).bind("id", "name", None);
+    let row=sql::one(&tx,&format!("SELECT id FROM person WHERE {column}=$1 AND deleted_at IS NULL AND (valid_from IS NULL OR valid_from<=now()) AND (expires_at IS NULL OR expires_at>now())"),vec![value]).await?;
+    let Some(row) = row else {
+        tx.commit().await?;
+        auth_rate::decoy(password).await?;
+        return Err(ApiError::Unauthorized);
+    };
     let person: Uuid = row.try_get("", "id")?;
-    if !auth_rate::admit(&tx, state, Some(peer), person).await? {
+    let admitted = auth_rate::admit(&tx, state, peer, person).await?;
+    if !admitted {
         tx.commit().await?;
         return Err(ApiError::RateLimited);
     }
-    let proof = if let Some(app) = application {
-        let row=sql::one(&tx,"SELECT p.id FROM application_password p JOIN password_application a ON a.id=p.application_id JOIN dgp_memberof($1) m ON m.id=a.allow_group WHERE p.person_id=$1 AND p.password_hash=$2 AND p.revoked_at IS NULL AND a.name=$3 AND a.deleted_at IS NULL",vec![person.into(),security::token_hash(&password).into(),app.to_ascii_lowercase().into()]).await?.ok_or(ApiError::Unauthorized)?;
-        Proof::Application(row.try_get("", "id")?)
-    } else {
-        // Unix credentials take precedence. Fallback never bypasses their soft lock.
-        sql::one(
-            &tx,
-            "SELECT entry_id FROM unix_identity WHERE entry_id=$1",
-            vec![person.into()],
-        )
-        .await?
-        .ok_or(ApiError::Unauthorized)?;
-        if let Some(row) = sql::one(
-            &tx,
-            "SELECT * FROM unix_password WHERE entry_id=$1",
-            vec![person.into()],
-        )
-        .await?
-        {
-            if row
-                .try_get::<Option<DateTime<Utc>>>("", "locked_until")?
-                .is_some_and(|t| t > Utc::now())
-            {
-                return Err(ApiError::Unauthorized);
+    if let Some(app) = application {
+        // Application passwords are random tokens compared by digest; no KDF runs.
+        let row=sql::one(&tx,"SELECT p.id FROM application_password p JOIN password_application a ON a.id=p.application_id JOIN dgp_memberof($1) m ON m.id=a.allow_group WHERE p.person_id=$1 AND p.password_hash=$2 AND p.revoked_at IS NULL AND a.name=$3 AND a.deleted_at IS NULL",vec![person.into(),security::token_hash(&password).into(),app.to_ascii_lowercase().into()]).await?;
+        tx.commit().await?;
+        let proof = Proof::Application(row.ok_or(ApiError::Unauthorized)?.try_get("", "id")?);
+        return Ok(Identity::Password { person, proof });
+    }
+    let pending = pending(&tx, state, peer, person).await;
+    tx.commit().await?;
+    let pending = match pending? {
+        Some(Some(pending)) => pending,
+        Some(None) => return Err(ApiError::Unauthorized),
+        None => {
+            auth_rate::decoy(password).await?;
+            return Err(ApiError::Unauthorized);
+        }
+    };
+    let verdict = match &pending {
+        Pending::Unix { material, .. } => {
+            let hash = state
+                .secrets
+                .open(&format!("unix-password:{person}"), material)?;
+            crate::unix::check_password(state, person, password, hash).await?
+        }
+        Pending::Primary { id, kind, material } if kind.as_str() == "password" => {
+            crate::credentials::legacy::check(state, *id, &serde_json::json!(material), password)
+                .await?
+        }
+        Pending::Primary { id, material, .. } => {
+            let mfa = Mfa::open(&state.secrets, *id, material)?;
+            if security::verify_password(password, mfa.password).await? {
+                Verdict::Valid(None)
+            } else {
+                Verdict::Invalid
             }
-            let hash = state.secrets.open(
-                &format!("unix-password:{person}"),
-                &row.try_get::<String>("", "material")?,
-            )?;
-            if !crate::unix::verify_and_upgrade(&tx, state, person, password, hash).await? {
-                sql::exec(&tx,"UPDATE unix_password SET failures=LEAST(failures+1,20),locked_until=now()+interval '2 seconds',last_failure=now() WHERE entry_id=$1",vec![person.into()]).await?;
+        }
+    };
+    let tx = state.db.begin().await?;
+    groups::lock_graph(&tx).await?;
+    passwords_allowed(&tx).await?;
+    sql::one(&tx,"SELECT id FROM person WHERE id=$1 AND deleted_at IS NULL AND (valid_from IS NULL OR valid_from<=now()) AND (expires_at IS NULL OR expires_at>now())",vec![person.into()]).await?.ok_or(ApiError::Unauthorized)?;
+    let proof = match pending {
+        Pending::Unix { material } => {
+            // The verified machine password must still be current.
+            let row = sql::one(
+                &tx,
+                "SELECT changed_at FROM unix_password WHERE entry_id=$1 AND material=$2 FOR UPDATE",
+                vec![person.into(), material.into()],
+            )
+            .await?
+            .ok_or(ApiError::Unauthorized)?;
+            let target = auth_rate::Proof::Unix(person);
+            let Verdict::Valid(upgrade) = verdict else {
+                auth_rate::fail(&tx, state, peer, target, false).await?;
                 tx.commit().await?;
                 return Err(ApiError::Unauthorized);
+            };
+            if auth_rate::locked(&tx, state, peer, target).await? {
+                return Err(ApiError::Unauthorized);
+            }
+            if let Some(material) = upgrade {
+                crate::unix::store_upgrade(&tx, person, material).await?;
             }
             sql::exec(&tx,"UPDATE unix_password SET failures=0,locked_until=NULL,last_failure=NULL WHERE entry_id=$1",vec![person.into()]).await?;
             Proof::Unix(row.try_get("", "changed_at")?)
-        } else {
+        }
+        Pending::Primary { id, material, .. } => {
+            // Fallback must still be allowed, still shadowed by no machine password, and
+            // the verified credential material unchanged.
             if !groups::effective_policy(&tx, person)
                 .await?
                 .allow_primary_cred_fallback
             {
                 return Err(ApiError::Unauthorized);
             }
-            // Select the newest primary credential; fallback never grants interactive rights.
-            let row=sql::one(&tx,"SELECT id,kind,material FROM credential WHERE person_id=$1 AND kind IN ('mfa','password') AND revoked_at IS NULL AND (locked_until IS NULL OR locked_until<=now()) ORDER BY created_at DESC LIMIT 1",vec![person.into()]).await?.ok_or(ApiError::Unauthorized)?;
-            let id: Uuid = row.try_get("", "id")?;
-            let material = row
+            let current = sql::one(&tx,"SELECT material FROM credential WHERE id=$1 AND person_id=$2 AND revoked_at IS NULL AND NOT EXISTS(SELECT 1 FROM unix_password WHERE entry_id=$2) FOR UPDATE",vec![id.into(),person.into()]).await?.ok_or(ApiError::Unauthorized)?;
+            if current
                 .try_get::<serde_json::Value>("", "material")?
                 .as_str()
-                .ok_or(ApiError::Unavailable)?
-                .to_owned();
-            let valid = if row.try_get::<String>("", "kind")? == "password" {
-                crate::credentials::legacy::verify(
-                    &tx,
-                    state,
-                    person,
-                    id,
-                    &serde_json::json!(material),
-                    password,
-                )
-                .await?
-            } else {
-                let mfa: Mfa = state.secrets.open("mfa", &material)?;
-                security::verify_password(password, mfa.password).await?
-            };
-            if !valid {
-                sql::exec(&tx,"UPDATE credential SET failures=LEAST(failures+1,20),locked_until=now()+interval '2 seconds' WHERE id=$1",vec![id.into()]).await?;
+                != Some(material.as_str())
+            {
+                return Err(ApiError::Unauthorized);
+            }
+            let target = auth_rate::Proof::Credential(id);
+            let Verdict::Valid(upgrade) = verdict else {
+                auth_rate::fail(&tx, state, peer, target, false).await?;
                 tx.commit().await?;
                 return Err(ApiError::Unauthorized);
+            };
+            if auth_rate::locked(&tx, state, peer, target).await? {
+                return Err(ApiError::Unauthorized);
+            }
+            let digest = security::token_hash(upgrade.as_deref().unwrap_or(&material));
+            if let Some(sealed) = upgrade {
+                crate::credentials::legacy::upgrade(&tx, person, id, sealed).await?;
             }
             sql::exec(
                 &tx,
@@ -199,22 +234,82 @@ pub(super) async fn bind(
                 vec![id.into()],
             )
             .await?;
-            let current: serde_json::Value = sql::one(
-                &tx,
-                "SELECT material FROM credential WHERE id=$1",
-                vec![id.into()],
-            )
-            .await?
-            .ok_or(ApiError::Unavailable)?
-            .try_get("", "material")?;
-            Proof::Primary(
-                id,
-                security::token_hash(current.as_str().ok_or(ApiError::Unavailable)?),
-            )
+            Proof::Primary(id, digest)
         }
     };
     tx.commit().await?;
     Ok(Identity::Password { person, proof })
+}
+
+/// Password material read before the unlocked KDF and compared again afterwards.
+enum Pending {
+    Unix {
+        material: String,
+    },
+    Primary {
+        id: Uuid,
+        kind: String,
+        material: String,
+    },
+}
+
+/// Select the proof a named bind must verify. `None` means no usable proof exists, and
+/// the caller spends decoy KDF work; `Some(None)` means the proof is held.
+async fn pending(
+    db: &sea_orm::DatabaseTransaction,
+    state: &AppState,
+    peer: Option<IpAddr>,
+    person: Uuid,
+) -> Result<Option<Option<Pending>>, ApiError> {
+    // Unix credentials take precedence. Fallback never bypasses their hold.
+    if sql::one(
+        db,
+        "SELECT entry_id FROM unix_identity WHERE entry_id=$1",
+        vec![person.into()],
+    )
+    .await?
+    .is_none()
+    {
+        return Ok(None);
+    }
+    if let Some(row) = sql::one(
+        db,
+        "SELECT material FROM unix_password WHERE entry_id=$1",
+        vec![person.into()],
+    )
+    .await?
+    {
+        if auth_rate::locked(db, state, peer, auth_rate::Proof::Unix(person)).await? {
+            return Ok(Some(None));
+        }
+        return Ok(Some(Some(Pending::Unix {
+            material: row.try_get("", "material")?,
+        })));
+    }
+    if !groups::effective_policy(db, person)
+        .await?
+        .allow_primary_cred_fallback
+    {
+        return Ok(None);
+    }
+    // The newest primary credential, even if held: an induced hold on it must not make
+    // an older, still-valid password eligible. Fallback never grants interactive rights.
+    let Some(row) = sql::one(db,"SELECT id,kind,material FROM credential WHERE person_id=$1 AND kind IN ('mfa','password') AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1",vec![person.into()]).await? else {
+        return Ok(None);
+    };
+    let id: Uuid = row.try_get("", "id")?;
+    if auth_rate::locked(db, state, peer, auth_rate::Proof::Credential(id)).await? {
+        return Ok(Some(None));
+    }
+    Ok(Some(Some(Pending::Primary {
+        id,
+        kind: row.try_get("", "kind")?,
+        material: row
+            .try_get::<serde_json::Value>("", "material")?
+            .as_str()
+            .ok_or(ApiError::Unavailable)?
+            .to_owned(),
+    })))
 }
 /// Return optional service authority and limits after revalidating the source proof.
 pub(super) async fn access<C: ConnectionTrait>(
@@ -292,6 +387,15 @@ pub(super) async fn audit_subject(
     }
     let (name, _) = split_dn(dn, base).ok()?;
     let name = account_name(name, &state.origin).ok()?;
-    let row=sql::one(&state.db,"SELECT id FROM directory_entry WHERE kind IN ('person','service') AND (name=$1 OR id::text=$1)",vec![name.into()]).await.ok()??;
+    let (column, value) = crate::domain::EntrySelector::parse(&name).bind("id", "name", None);
+    let row = sql::one(
+        &state.db,
+        &format!(
+            "SELECT id FROM directory_entry WHERE kind IN ('person','service') AND {column}=$1"
+        ),
+        vec![value],
+    )
+    .await
+    .ok()??;
     crate::observability::subject(&state.db, &state.origin, row.try_get("", "id").ok()?).await
 }

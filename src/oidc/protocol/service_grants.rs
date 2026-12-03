@@ -1,7 +1,7 @@
 //! Machine grants preserve the service API credential's live authority and ceiling.
 use super::*;
 
-const EXCHANGE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
+pub(super) const EXCHANGE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 const ACCESS: &str = "urn:ietf:params:oauth:token-type:access_token";
 
 /// Tokens used as machine subjects must be signed service API credentials.

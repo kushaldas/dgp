@@ -12,7 +12,9 @@ display name::
     dgpctl person update alice --mail alice@example.com
 
 Names are lowercase ASCII, 1..64 characters, start with a letter, and otherwise
-contain letters, digits, dot, underscore or hyphen. Accounts and groups share the
+contain letters, digits, dot, underscore or hyphen. A name that reads as a UUID
+(32 hexadecimal digits, ignoring hyphens) is rejected, so a name can never be
+mistaken for another entry's immutable ID. Accounts and groups share the
 same namespace. Intrinsic reserved names and the ``idm_`` prefix cannot be used
 for ordinary new entries; the configurable denied-name list adds restrictions.
 Display/legal names are bounded and cannot contain control characters.
@@ -85,6 +87,8 @@ Service accounts always require an owner; their manager cannot be cleared.
 Changing a high-privilege entry's manager requires access-control administration.
 Nested ancestors of privileged groups receive corresponding protections so a
 manager cannot bypass privilege boundaries by adding an indirect membership.
+Management counts as well: a group that manages a privileged service or group,
+directly or through other managed entries, is protected in the same way.
 
 Partial and full updates
 ------------------------

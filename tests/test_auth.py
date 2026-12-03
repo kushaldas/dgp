@@ -187,13 +187,98 @@ def test_service_desk_cannot_reset_privileged_people(api, anonymous, enrolled, p
     assert anonymous.post(f"/api/v1/persons/{privileged['uuid']}/softlock-reset").status == 403
 
 
+def test_owner_group_of_privileged_service_is_protected(api, anonymous, enrolled, person):
+    """Owning a privileged service confers its authority, so the owner group is protected."""
+    login(anonymous, enrolled)
+    login(anonymous, enrolled, reauth=True)
+    owners = create_group(api, entry_managed_by=enrolled['person']['uuid'])
+    machine = api.post('/api/v1/service-accounts', data={
+        'name': 'machine_' + uuid4().hex, 'display_name': 'Owned machine', 'entry_managed_by': owners['uuid'],
+    })
+    assert machine.status == 201, machine.text()
+    # Delegation works while the owned service is ordinary.
+    assert replace_members(anonymous, owners, [person['uuid']]).status == 200
+    owners['revision'] = 2
+    grant(api, {'uuid': machine.json()['uuid']}, 'idm_radius_servers')
+    # A delegated manager can no longer join the group and mint privileged tokens.
+    assert replace_members(anonymous, owners, [person['uuid'], enrolled['person']['uuid']]).status == 403
+    assert api.get(f"/api/v1/groups/{owners['uuid']}").json()['revision'] == 2
+    # Its members are privileged for recovery as well.
+    grant(api, enrolled['person'], 'idm_service_desk')
+    assert anonymous.post(f"/api/v1/persons/{person['uuid']}/credential-reset", data={}).status == 403
+
+
+def test_admin_silos_cannot_take_over_each_other(api, anonymous, enrolled, person_data):
+    """People administration and access control do not cross into the other silo."""
+    platform = api.post('/api/v1/persons', data=dict(person_data, name='platform_' + uuid4().hex)).json()
+    people = api.post('/api/v1/persons', data=dict(person_data, name='people_' + uuid4().hex)).json()
+    ordinary = api.post('/api/v1/persons', data=dict(person_data, name='ordinary_' + uuid4().hex)).json()
+    grant(api, platform, 'system_admins')
+    grant(api, people, 'idm_admins')
+    for role in ('idm_people_admins', 'idm_access_control_admins', 'idm_account_policy_admins'):
+        grant(api, enrolled['person'], role)
+    login(anonymous, enrolled)
+    login(anonymous, enrolled, reauth=True)
+    for target in (platform, people):
+        path = f"/api/v1/persons/{target['uuid']}"
+        revision = str(target['revision'])
+        assert anonymous.post(path + '/credential-reset', data={}).status == 403
+        assert anonymous.post(path + '/credentials/import-password', data={'hash': '{SSHA}invalid'}).status == 403
+        assert anonymous.patch(path + '?revision=' + revision, data={'expires_at': '2000-01-01T00:00:00Z'}).status == 403
+        assert anonymous.delete(path + '?revision=' + revision).status == 403
+        assert api.get(path).json()['revision'] == target['revision']
+    for name in ('system_admins', 'idm_admins'):
+        group = builtin(api, name)
+        members = api.get(f"/api/v1/groups/{group['uuid']}/members", params={'limit': 100}).json()['items']
+        assert replace_members(anonymous, group, [m['uuid'] for m in members] + [enrolled['person']['uuid']]).status == 403
+        assert anonymous.put(f"/api/v1/groups/{group['uuid']}/policy?revision={group['revision']}", data={'auth_expiry': 600}).status == 403
+        assert builtin(api, name)['revision'] == group['revision']
+    assert anonymous.post(f"/api/v1/persons/{ordinary['uuid']}/credential-reset", data={}).status == 201
+
+
+def test_silo_members_administer_their_own_silo(api, anonymous, enrolled, person_data):
+    """After bootstrap, a silo can still recover its members and manage its groups."""
+    peer = api.post('/api/v1/persons', data=dict(person_data, name='peer_' + uuid4().hex)).json()
+    ordinary = api.post('/api/v1/persons', data=dict(person_data, name='ordinary_' + uuid4().hex)).json()
+    nested = create_group(api)
+    grant(api, {'uuid': nested['uuid']}, 'system_admins')
+    grant(api, peer, 'system_admins')
+    grant(api, enrolled['person'], 'system_admins')
+    login(anonymous, enrolled)
+    login(anonymous, enrolled, reauth=True)
+    assert anonymous.post(f"/api/v1/persons/{peer['uuid']}/credential-reset", data={}).status == 201
+    assert replace_members(anonymous, nested, [peer['uuid']]).status == 200
+    nested['revision'] = 2
+    assert anonymous.put(f"/api/v1/groups/{nested['uuid']}/policy?revision=2", data={'auth_expiry': 3600}).status == 200
+    # The platform silo still cannot reach into people administration.
+    people = builtin(api, 'idm_admins')
+    members = api.get(f"/api/v1/groups/{people['uuid']}/members", params={'limit': 100}).json()['items']
+    assert replace_members(anonymous, people, [m['uuid'] for m in members] + [ordinary['uuid']]).status == 403
+
+
+def test_account_policy_admins_cannot_change_privileged_group_policy(api, anonymous, enrolled):
+    grant(api, enrolled['person'], 'idm_account_policy_admins')
+    login(anonymous, enrolled)
+    login(anonymous, enrolled, reauth=True)
+    protected = builtin(api, 'idm_service_desk')
+    path = f"/api/v1/groups/{protected['uuid']}/policy?revision={protected['revision']}"
+    assert anonymous.put(path, data={'credential_type_minimum': 'attested_passkey'}).status == 403
+    assert anonymous.delete(path).status == 403
+    assert builtin(api, 'idm_service_desk')['revision'] == protected['revision']
+    ordinary = create_group(api)
+    assert anonymous.put(f"/api/v1/groups/{ordinary['uuid']}/policy?revision=1", data={'auth_expiry': 3600}).status == 200
+
+
 def test_recovery_replay_softlock_and_same_credential(api, anonymous, enrolled, db):
     used = enrolled['codes'].pop()
     login(anonymous, enrolled, code=used)
     response = anonymous.post('/api/v1/auth/start', data={'name': enrolled['person']['name'], 'reauth': True, 'credential': str(uuid4())})
     assert response.status == 403
     assert anonymous.post('/api/v1/auth/start', data={'name': enrolled['person']['name']}).status == 200
-    assert anonymous.post('/api/v1/auth/totp', data={'code': used}).status == 401
+    # The code's outcome is only revealed together with the password.
+    assert anonymous.post('/api/v1/auth/totp', data={'code': used}).status == 200
+    assert anonymous.post('/api/v1/auth/password', data={'password': enrolled['password']}).status == 401
+    # A wrong second factor with the right password holds the credential for every peer.
     failures, delay = db.execute("SELECT failures,locked_until-now()<=interval '2 seconds' FROM credential WHERE id=%s", (enrolled['credential'],)).fetchone()
     assert failures == 1 and delay
     assert anonymous.post('/api/v1/auth/start', data={'name': enrolled['person']['name']}).status == 401
@@ -202,7 +287,8 @@ def test_recovery_replay_softlock_and_same_credential(api, anonymous, enrolled, 
     fresh = otp(enrolled['secret'], 1)
     login(anonymous, enrolled, code=fresh)
     assert anonymous.post('/api/v1/auth/start', data={'name': enrolled['person']['name']}).status == 200
-    assert anonymous.post('/api/v1/auth/totp', data={'code': fresh}).status == 401
+    assert anonymous.post('/api/v1/auth/totp', data={'code': fresh}).status == 200
+    assert anonymous.post('/api/v1/auth/password', data={'password': enrolled['password']}).status == 401
 
 
 def test_authentication_rate_limit_is_peer_account_scoped(api, anonymous, enrolled, db):
@@ -213,7 +299,47 @@ def test_authentication_rate_limit_is_peer_account_scoped(api, anonymous, enroll
     limited = anonymous.post('/api/v1/auth/start', data=request)
     assert limited.status == 429 and limited.headers['retry-after'] == '60'
     buckets = db.execute("SELECT split_part(bucket, ':', 1),attempts FROM authentication_attempt ORDER BY 1").fetchall()
-    assert buckets == [('global', 21), ('peer', 21), ('peer-account', 21)]
+    assert buckets == [('account', 21), ('global', 21), ('peer', 21), ('peer-account', 21)]
+
+
+def test_global_authentication_volume_does_not_deny(anonymous, enrolled, db):
+    db.execute('DELETE FROM authentication_attempt')
+    db.execute("INSERT INTO authentication_attempt(bucket,window_start,attempts) VALUES('global',clock_timestamp(),999999)")
+    request = {'name': enrolled['person']['name'], 'credential': enrolled['credential']}
+    assert anonymous.post('/api/v1/auth/start', data=request).status == 200
+    assert db.execute("SELECT attempts FROM authentication_attempt WHERE bucket='global'").fetchone()[0] == 1000000
+
+
+def test_only_password_holders_trigger_account_hold(api, anonymous, enrolled, db):
+    name = enrolled['person']['name']
+    reset = lambda: api.post(f"/api/v1/persons/{enrolled['person']['uuid']}/softlock-reset").status == 204
+    # A stranger without the password only holds their own peer.
+    assert anonymous.post('/api/v1/auth/start', data={'name': name}).status == 200
+    assert anonymous.post('/api/v1/auth/totp', data={'code': 'abc'}).status == 200
+    assert anonymous.post('/api/v1/auth/password', data={'password': 'not-the-password-' + uuid4().hex}).status == 401
+    assert db.execute('SELECT failures,locked_until FROM credential WHERE id=%s', (enrolled['credential'],)).fetchone() == (1, None)
+    assert anonymous.post('/api/v1/auth/start', data={'name': name}).status == 401
+    assert reset()
+    # The right password with a wrong code escalates the account-wide hold.
+    assert anonymous.post('/api/v1/auth/start', data={'name': name}).status == 200
+    assert anonymous.post('/api/v1/auth/totp', data={'code': 'abc'}).status == 200
+    assert anonymous.post('/api/v1/auth/password', data={'password': enrolled['password']}).status == 401
+    failures, held = db.execute("SELECT failures,locked_until>now() FROM credential WHERE id=%s", (enrolled['credential'],)).fetchone()
+    assert failures == 1 and held
+    assert reset()
+    assert db.execute('SELECT failures,locked_until FROM credential WHERE id=%s', (enrolled['credential'],)).fetchone() == (0, None)
+    login(anonymous, enrolled)
+
+
+def test_browser_login_keeps_session_token_out_of_body(anonymous, enrolled):
+    browser = {'Sec-Fetch-Mode': 'cors'}
+    response = anonymous.post('/api/v1/auth/start', data={'name': enrolled['person']['name'], 'credential': enrolled['credential']}, headers=browser)
+    assert response.status == 200 and response.json()['step'] == 'totp'
+    assert anonymous.post('/api/v1/auth/totp', data={'code': enrolled['codes'].pop()}, headers=browser).status == 200
+    response = anonymous.post('/api/v1/auth/password', data={'password': enrolled['password']}, headers=browser)
+    assert response.status == 200 and 'token' not in response.json() and response.json()['session']
+    assert '__Host-dgp-session' in response.headers['set-cookie']
+    assert anonymous.get('/api/v1/auth/session').status == 200
 
 
 def test_session_policy_expiry_and_credential_removal(api, anonymous, enrolled, db):

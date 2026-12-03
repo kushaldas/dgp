@@ -535,6 +535,25 @@ async fn bulk(
             _ => return Err(ApiError::Invalid("only PUT and DELETE are supported")),
         }
     }
+    // A source group that holds or delegates high privilege (for example, the owner
+    // of a privileged service) is protected like any other: changing its members
+    // needs access-control authority, which a source never has. Unchanged member
+    // sets still reconcile so routine refreshes keep working.
+    let mut protected = Vec::new();
+    for (id, _) in &memberships {
+        if groups::privileged(&tx, *id).await? {
+            let current = sql::all(
+                &tx,
+                "SELECT member_id FROM directory_edges WHERE group_id=$1",
+                vec![(*id).into()],
+            )
+            .await?
+            .iter()
+            .map(|row| row.try_get::<Uuid>("", "member_id"))
+            .collect::<Result<BTreeSet<_>, _>>()?;
+            protected.push((*id, current));
+        }
+    }
     // Evaluate the final batch graph, including edge reversals between existing
     // groups, without treating edges scheduled for replacement as a cycle.
     for (id, _) in &memberships {
@@ -552,6 +571,12 @@ async fn bulk(
                 .map_err(|_| ApiError::Invalid("SCIM members must be UUIDs"))?;
             if sql::one(&tx,"SELECT e.entry_id FROM sync_entry e JOIN directory_entry d ON d.id=e.entry_id WHERE e.source_id=$1 AND e.entry_id=$2 AND d.deleted_at IS NULL",vec![source_id.into(),member.into()]).await?.is_none(){return Err(ApiError::Forbidden);}
             ids.push(member);
+        }
+        if protected
+            .iter()
+            .any(|(group, current)| *group == id && *current != ids.iter().copied().collect())
+        {
+            return Err(ApiError::Forbidden);
         }
         replace_members(&tx, id, ids).await?;
     }

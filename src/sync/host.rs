@@ -9,6 +9,12 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
+/// Source-supplied numbers below this would land in host system ranges.
+///
+/// Host daemons apply their own configurable floor as well; this one stops an
+/// external source from assigning a system group such as `docker` or `shadow`.
+const MIN_SOURCE_ID: i64 = 1000;
+
 /// Explicit source number and shell, using the same single UID/private-GID model.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,7 +58,7 @@ pub(super) async fn apply(
         let input: Posix = serde_json::from_value(value.clone())
             .map_err(|_| ApiError::Invalid("POSIX import requires a number and optional shell"))?;
         let shell = &input.shell;
-        if !(1..=2147483647).contains(&input.gidnumber)
+        if !(MIN_SOURCE_ID..=2147483647).contains(&input.gidnumber)
             || !shell.starts_with('/')
             || shell.len() > 256
             || shell.contains("..")
@@ -61,7 +67,7 @@ pub(super) async fn apply(
                 .any(|c| c.is_control() || c.is_whitespace() || c == ':')
         {
             return Err(ApiError::Invalid(
-                "invalid POSIX number or absolute shell path",
+                "POSIX import requires a number 1000..2147483647 and an absolute shell path",
             ));
         }
         sql::exec(tx,"INSERT INTO unix_identity(entry_id,gidnumber,shell) VALUES($1,$2,$3) ON CONFLICT(entry_id) DO UPDATE SET gidnumber=EXCLUDED.gidnumber,shell=EXCLUDED.shell,revision=unix_identity.revision+1 WHERE (unix_identity.gidnumber,unix_identity.shell) IS DISTINCT FROM (EXCLUDED.gidnumber,EXCLUDED.shell)",vec![id.into(),input.gidnumber.into(),input.shell.into()]).await?;

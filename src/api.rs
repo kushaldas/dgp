@@ -116,6 +116,12 @@ pub fn configure(routes: &mut web::ServiceConfig) {
     routes.service(
         web::scope("")
             .wrap(crate::observability::HttpObservability)
+            // Handlers that set their own values keep them; DefaultHeaders only fills gaps.
+            .wrap(
+                middleware::DefaultHeaders::new()
+                    .add((header::STRICT_TRANSPORT_SECURITY, "max-age=31536000"))
+                    .add((header::REFERRER_POLICY, "no-referrer")),
+            )
             .configure(configure_routes),
     );
 }

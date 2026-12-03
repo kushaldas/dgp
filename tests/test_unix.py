@@ -100,7 +100,8 @@ def test_posix_authority_password_isolation_and_softlock(api, anonymous, person,
     assert response.status == 200 and 'token' not in response.json() and 'set-cookie' not in response.headers
     assert anonymous.post('/api/v1/unix/authenticate', data={'name': person['name'], 'password': 'incorrect'}).status == 401
     assert anonymous.post('/api/v1/unix/authenticate', data={'name': person['name'], 'password': PASSWORD}).status == 401
-    assert db.execute("SELECT locked_until-now()<=interval '2 seconds' FROM unix_password WHERE entry_id=%s", (person['uuid'],)).fetchone()[0]
+    # The failing peer is held; the account-wide lock waits for repeated failures.
+    assert db.execute("SELECT failures,locked_until IS NULL FROM unix_password WHERE entry_id=%s", (person['uuid'],)).fetchone() == (1, True)
     assert api.post(f"/api/v1/persons/{person['uuid']}/softlock-reset").status == 204
     assert anonymous.post('/api/v1/unix/authenticate', data={'name': person['name'], 'password': PASSWORD}).status == 200
     assert anonymous.delete(path + '/unix-password').status == 204

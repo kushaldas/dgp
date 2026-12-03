@@ -134,6 +134,12 @@ def test_domain_images_validate_content_and_render_locally(api, anonymous, page,
         response = anonymous.get('/branding/image')
         assert response.status == 200 and response.headers['content-type'] == 'image/png'
         assert response.headers['x-content-type-options'] == 'nosniff'
+        assert response.headers['strict-transport-security'] == 'max-age=31536000'
+        assert response.headers['referrer-policy'] == 'no-referrer'
+        for route in ['/ui', '/api/v1/persons', '/status']:
+            headers = anonymous.get(route).headers
+            assert headers['strict-transport-security'] == 'max-age=31536000', route
+            assert headers['referrer-policy'] == 'no-referrer', route
         page.goto(base_url + '/ui')
         expect(page.locator('#brand-image')).to_be_visible()
         assert page.locator('#brand-image').evaluate('image => image.complete && image.naturalWidth === 8')

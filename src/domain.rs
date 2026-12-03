@@ -48,6 +48,9 @@ impl PersonInput {
                 "name must start with a letter and contain 1-64 ASCII letters, digits, dots, underscores or hyphens",
             ));
         }
+        if is_uuid_shaped(&self.name) {
+            return Err(ApiError::Invalid("name must not have the form of a UUID"));
+        }
         if builtin.is_none()
             && (["admin", "idm_admin", "anonymous", "root", "token"].contains(&self.name.as_str())
                 || self.name.starts_with("idm_"))
@@ -107,6 +110,74 @@ pub fn builtin_person_name(id: uuid::Uuid) -> Option<&'static str> {
         0x42e2a4e5bff77c3ccf31a7020c481105 => Some("admin"),
         0x417eba521fbc823c81ca4d90980afd54 => Some("idm_admin"),
         _ => None,
+    }
+}
+
+/// Names that any UUID parser could read as an identifier would alias other entries.
+///
+/// This is a superset of the hyphenated and simple forms accepted by Rust, Python
+/// and PostgreSQL; migration 0005 enforces the same rule in the database.
+pub fn is_uuid_shaped(name: &str) -> bool {
+    let mut digits = 0;
+    for byte in name.bytes() {
+        match byte {
+            b'-' => {}
+            b if b.is_ascii_hexdigit() => digits += 1,
+            _ => return false,
+        }
+    }
+    digits == 32
+}
+
+/// How an external lookup string selects one entry; a name never aliases an ID.
+///
+/// Entry names start with a letter and are never UUID-shaped, so the three
+/// selector forms are disjoint and each compares against exactly one column.
+#[derive(Debug, PartialEq, Eq)]
+pub enum EntrySelector<'a> {
+    /// The immutable entry UUID.
+    Id(uuid::Uuid),
+    /// A canonical decimal POSIX number, only where the caller accepts one.
+    Number(i64),
+    /// The current canonical name.
+    Name(&'a str),
+}
+
+impl<'a> EntrySelector<'a> {
+    /// Classify a lookup that accepts a UUID or a name.
+    pub fn parse(value: &'a str) -> Self {
+        uuid::Uuid::try_parse(value).map_or(Self::Name(value), Self::Id)
+    }
+
+    /// Classify a lookup that also accepts a canonical decimal POSIX number.
+    pub fn parse_numeric(value: &'a str) -> Self {
+        match Self::parse(value) {
+            Self::Name(name)
+                if !name.is_empty()
+                    && name.bytes().all(|b| b.is_ascii_digit())
+                    && (name == "0" || !name.starts_with('0')) =>
+            {
+                name.parse().map_or(Self::Name(name), Self::Number)
+            }
+            selector => selector,
+        }
+    }
+
+    /// Return the single column to compare and its bound value.
+    ///
+    /// Columns are caller-supplied constants; the value is always bound.
+    pub fn bind(
+        &self,
+        id: &'static str,
+        name: &'static str,
+        number: Option<&'static str>,
+    ) -> (&'static str, sea_orm::Value) {
+        match (self, number) {
+            (Self::Id(value), _) => (id, (*value).into()),
+            (Self::Number(value), Some(number)) => (number, (*value).into()),
+            (Self::Number(value), None) => (name, value.to_string().into()),
+            (Self::Name(value), _) => (name, (*value).into()),
+        }
     }
 }
 
@@ -223,7 +294,73 @@ mod tests {
                     .unwrap();
             assert!(input.validate().is_err(), "{name:?}");
         }
+        for name in [
+            "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+            "A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11",
+            "a0eebc999c0b4ef8bb6d6bb9bd380a11",
+            "a0eebc99-9c0b4ef8-bb6d6bb9-bd380a11",
+        ] {
+            let input: PersonInput =
+                serde_json::from_value(serde_json::json!({"name": name, "display_name": "Test"}))
+                    .unwrap();
+            assert!(input.validate().is_err(), "{name:?}");
+        }
+        for name in [
+            "deadbeef",
+            "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a1",
+            "cafe-babe",
+        ] {
+            let input: PersonInput =
+                serde_json::from_value(serde_json::json!({"name": name, "display_name": "Test"}))
+                    .unwrap();
+            assert_eq!(input.validate().unwrap().name, name);
+        }
         let input: PersonInput = serde_json::from_value(serde_json::json!({"name": "Demo_User", "display_name": "Demo", "mail": ["demo@example.com"]})).unwrap();
         assert_eq!(input.validate().unwrap().name, "demo_user");
+    }
+
+    /// Lookups compare one column chosen by the input's form, never several.
+    #[test]
+    fn entry_selector_never_aliases() {
+        let id = uuid::Uuid::parse_str("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11").unwrap();
+        assert_eq!(
+            EntrySelector::parse("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"),
+            EntrySelector::Id(id)
+        );
+        assert_eq!(
+            EntrySelector::parse("a0eebc999c0b4ef8bb6d6bb9bd380a11"),
+            EntrySelector::Id(id)
+        );
+        assert_eq!(EntrySelector::parse("alice"), EntrySelector::Name("alice"));
+        assert_eq!(
+            EntrySelector::parse("70001234"),
+            EntrySelector::Name("70001234")
+        );
+        assert_eq!(
+            EntrySelector::parse_numeric("70001234"),
+            EntrySelector::Number(70001234)
+        );
+        assert_eq!(EntrySelector::parse_numeric("0"), EntrySelector::Number(0));
+        for name in ["007", "", "+1", "-1", "99999999999999999999", "alice"] {
+            assert_eq!(
+                EntrySelector::parse_numeric(name),
+                EntrySelector::Name(name)
+            );
+        }
+        assert_eq!(
+            EntrySelector::parse_numeric(&id.to_string()),
+            EntrySelector::Id(id)
+        );
+        let (column, _) = EntrySelector::Id(id).bind("id", "name", Some("gid"));
+        assert_eq!(column, "id");
+        let (column, _) = EntrySelector::Name("alice").bind("id", "name", Some("gid"));
+        assert_eq!(column, "name");
+        let (column, _) = EntrySelector::Number(5).bind("id", "name", Some("gid"));
+        assert_eq!(column, "gid");
+        let (column, value) = EntrySelector::Number(5).bind("id", "name", None);
+        assert_eq!(column, "name");
+        assert_eq!(value, sea_orm::Value::from("5"));
+        assert!(is_uuid_shaped(&id.simple().to_string()));
+        assert!(!is_uuid_shaped("alice"));
     }
 }

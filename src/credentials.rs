@@ -397,7 +397,10 @@ async fn edit(
             // Issuance required elevation. Its 15-minute capability may outlive
             // the write window, but never its source session or credential.
             addition_only = true;
-        } else if actor != "bootstrap" {
+        } else if actor == "bootstrap" {
+            // Provisioning invitations stop working once bootstrap is retired.
+            Operator::Bootstrap.access(tx).await?;
+        } else {
             let issuer = Uuid::parse_str(&actor).map_err(|_| ApiError::Unavailable)?;
             sql::one(tx,"SELECT id FROM dgp_live_account WHERE id=$1 AND (valid_from IS NULL OR valid_from<=now()) AND (expires_at IS NULL OR expires_at>now())",vec![issuer.into()]).await?.ok_or(ApiError::Unauthorized)?;
             let roles = groups::memberships(tx, issuer).await?;
@@ -405,11 +408,12 @@ async fn edit(
             let helper = roles
                 .iter()
                 .any(|g| g.name == "idm_people_on_boarding" || g.name == "idm_service_desk");
-            let high = groups::memberships(tx, person)
-                .await?
-                .iter()
-                .any(|g| g.name == "idm_high_privilege");
-            if !admin && (!helper || high) {
+            let target = groups::memberships(tx, person).await?;
+            let holds = |silo: &str| roles.iter().any(|g| g.name == silo);
+            let names = || target.iter().map(|g| g.name.as_str());
+            let silos = crate::auth::within_silos(holds, names());
+            let peer = crate::auth::silo_peer(holds, names());
+            if !silos || (!admin && !peer && (!helper || groups::privileged(tx, person).await?)) {
                 return Err(ApiError::Forbidden);
             }
         }
@@ -545,6 +549,30 @@ pub struct Mfa {
     pub recovery: Vec<String>,
 }
 
+impl Mfa {
+    /// Seal committed material to its credential, so a database writer cannot move a
+    /// blob between credentials.
+    pub(crate) fn seal(
+        &self,
+        secrets: &security::Secrets,
+        credential: Uuid,
+    ) -> Result<String, ApiError> {
+        secrets.seal(&format!("mfa:{credential}"), self)
+    }
+
+    /// Open committed material. Material sealed before credential binding used the bare
+    /// `mfa` purpose; it remains readable and is rebound at its next rewrite.
+    pub(crate) fn open(
+        secrets: &security::Secrets,
+        credential: Uuid,
+        sealed: &str,
+    ) -> Result<Self, ApiError> {
+        secrets
+            .open(&format!("mfa:{credential}"), sealed)
+            .or_else(|_| secrets.open("mfa", sealed))
+    }
+}
+
 /// Validate device labels independently of authentication identifiers.
 fn label(value: &str) -> Result<(), ApiError> {
     if value.trim().is_empty() || value.chars().count() > 128 || value.chars().any(char::is_control)
@@ -579,8 +607,9 @@ async fn mfa_start(
     check_password(&tx, edit.person, &input.password, 10).await?;
     let secret = totp_rs::Secret::from(security::random::<20>()?).to_base32();
     let password = security::hash_password(input.password.clone()).await?;
+    // Pending material is bound to the account until the credential id exists.
     let material = state.secrets.seal(
-        "mfa",
+        &format!("mfa-pending:{}", edit.person),
         &Mfa {
             password,
             password_length: input.password.chars().count(),
@@ -629,10 +658,11 @@ async fn mfa_finish(
     if attempts >= 5 {
         return Err(ApiError::Forbidden);
     }
-    let mut mfa: Mfa = state.secrets.open(
-        "mfa",
-        pending["material"].as_str().ok_or(ApiError::Unavailable)?,
-    )?;
+    let sealed = pending["material"].as_str().ok_or(ApiError::Unavailable)?;
+    let mut mfa: Mfa = state
+        .secrets
+        .open(&format!("mfa-pending:{}", edit.person), sealed)
+        .or_else(|_| state.secrets.open("mfa", sealed))?;
     let Some(step) = totp(&mfa.secret)?.check_current(&input.code) else {
         pending["attempts"] = json!(attempts + 1);
         edit.pending = Some(pending);
@@ -655,7 +685,7 @@ async fn mfa_finish(
             .ok_or(ApiError::Unavailable)?
             .into(),
         kind: "mfa".into(),
-        material: json!(state.secrets.seal("mfa", &mfa)?),
+        material: json!(mfa.seal(&state.secrets, id)?),
         webauthn_id: None,
         last_totp_step: step as i64,
     });
@@ -916,8 +946,9 @@ async fn commit(state: web::Data<AppState>, token: EditToken) -> Result<HttpResp
     }
     for addition in &edit.staged.add {
         if addition.kind == "mfa" {
-            let mfa: Mfa = state.secrets.open(
-                "mfa",
+            let mfa = Mfa::open(
+                &state.secrets,
+                addition.id,
                 addition.material.as_str().ok_or(ApiError::Unavailable)?,
             )?;
             if mfa.password_length < policy.password_minimum_length.max(10) as usize {

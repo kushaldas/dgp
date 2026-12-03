@@ -103,6 +103,48 @@ then redeems the same durable authorization code after recovery to prove the
 failed attempt left no SQL side effect. Existing OAuth, device, and service-grant
 regressions remain mandatory.
 
+## Amendment: federated consent, admission and refresh replay (2026-12-03)
+
+A security review found that the implementation diverged from this record in
+places and that unauthenticated resolution was unbounded. The decision is
+amended as follows.
+
+- **Consent.** The directory is the sole authority for consent, so an
+  automatically registered RP always requires the person's approval. The
+  template's `consent_required=false` applies only to its explicit registration.
+  The consent screen names the RP by its signed `client_name` and entity ID,
+  never by the template's display name, and the approval covers the full issued
+  scope union, including supplemental scopes. Migration 0006 discards earlier
+  federated approvals and revokes federated grants.
+- **Client binding.** Federated codes always require S256 PKCE. A
+  `private_key_jwt` assertion's audience must be exactly the named token
+  endpoint (not the issuer), so a request object cannot double as an assertion.
+  Federated RPs cannot use client-credentials, token-exchange or device grants.
+- **Resolution admission.** Resolution runs before client authentication, so
+  each process limits uncached resolutions per peer (IPv6 by /64) and overall,
+  caps concurrent resolutions, puts a total deadline on the remote fetches,
+  and remembers failures for a short time per template revision and entity. The
+  limits are in process memory: they protect that process's workers and
+  connections and must not write state for rejected requests. Remote fetches
+  only reach publicly routable addresses, checked after DNS resolution, unless
+  `DGP_OUTBOUND_ALLOW_PRIVATE_NETWORKS` is set.
+- **Refresh replay.** The token handler re-seals a refresh token with current
+  claims before Grindvakt exchanges it, so Grindvakt's replay marker only
+  covered the re-sealed copy. DGP now also consumes the digest of the presented
+  refresh token in Valkey after a successful exchange and before the durable
+  commit, as this record requires. PostgreSQL's `consumed` flag, checked under
+  the graph lock, stays the durable arbiter. A second presentation of a
+  consumed refresh token by the grant's own RP revokes the whole grant.
+- **Lock ordering.** Client authentication and cheap request validation happen
+  before the graph lock. Registrations are re-read and the client authenticated
+  again under the lock before anything is issued. Read-only UserInfo and
+  introspection take the lock in shared mode.
+
+Trust-chain `constraints`, `metadata_policy` and trust marks are still
+evaluated only by the trust anchor's resolver, which must apply them before
+signing its resolve response. Requiring specific trust marks locally needs
+resolver output that Grindvakt does not yet expose.
+
 ## Consequences
 
 Valkey is now a required security dependency for serving DGP. Operators must

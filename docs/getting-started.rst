@@ -83,7 +83,9 @@ Protect enrolled emergency credentials separately from daily credentials.
 After both administration silos have valid enrolled administrators, call
 ``POST /api/v1/bootstrap/complete`` using the bootstrap bearer. Successful
 retirement is persistent. The empty built-in accounts alone cannot satisfy it.
-Confirm named administrator login before retiring bootstrap.
+Retirement also discards unused invitations issued by the bootstrap bearer; any
+that remain stop working. Confirm named administrator login before retiring
+bootstrap.
 
 First user and application
 --------------------------

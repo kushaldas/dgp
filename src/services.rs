@@ -119,20 +119,42 @@ async fn owner_exists<C: ConnectionTrait>(db: &C, owner: Uuid) -> Result<(), Api
     Ok(())
 }
 
-/// Check direct ownership or live transitive membership in the owner group.
+/// Check direct ownership of `entry` or live transitive membership in the owner group.
+/// Both forms are bounded by a service token's issuance ceiling.
 pub async fn owns<C: ConnectionTrait>(
     db: &C,
     access: &Access,
+    entry: Uuid,
     owner: Uuid,
 ) -> Result<bool, ApiError> {
     let Some(subject) = access.person else {
         return Ok(false);
     };
-    Ok(subject == owner
+    Ok(access.direct_manager(owner, entry)
         || groups::memberships(db, subject)
             .await?
             .iter()
             .any(|g| g.uuid == owner && access.roles.contains(&g.name)))
+}
+
+/// Issuance ceiling: current groups plus entries the service directly manages now.
+/// Later memberships or manager assignments need a newly issued credential.
+async fn ceiling(tx: &DatabaseTransaction, id: Uuid) -> Result<Vec<String>, ApiError> {
+    let mut roles = groups::memberships(tx, id)
+        .await?
+        .into_iter()
+        .map(|g| g.name)
+        .collect::<Vec<_>>();
+    let managed = sql::all(
+        tx,
+        "SELECT id FROM directory_group WHERE entry_managed_by=$1 AND deleted_at IS NULL UNION SELECT id FROM service_account WHERE entry_managed_by=$1 AND deleted_at IS NULL",
+        vec![id.into()],
+    )
+    .await?;
+    for row in managed {
+        roles.push(crate::auth::managed_marker(row.try_get("", "id")?));
+    }
+    Ok(roles)
 }
 
 /// Administrative service edits and delegated token management have distinct authority.
@@ -150,7 +172,7 @@ async fn manage(
     if write && !access.writable {
         return Err(ApiError::Forbidden);
     }
-    let owner = owns(tx, &access, service.entry_managed_by).await?;
+    let owner = owns(tx, &access, service.id, service.entry_managed_by).await?;
     if token_operation {
         // Provisioning and named break-glass identities never mint machine credentials.
         if !owner || access.person.is_none() {
@@ -382,11 +404,7 @@ async fn manager(
     let tx = state.db.begin().await?;
     groups::lock_graph(&tx).await?;
     let current = account(&tx, *id).await?;
-    let access = if groups::memberships(&tx, *id)
-        .await?
-        .iter()
-        .any(|g| g.name == "idm_high_privilege")
-    {
+    let access = if groups::privileged(&tx, *id).await? {
         let access = actor.access(&tx).await?;
         access.write("idm_access_control_admins")?;
         access
@@ -439,11 +457,7 @@ async fn issue(
     groups::lock_graph(&tx).await?;
     let current = account(&tx, *id).await?;
     let access = manage(&tx, &actor, &current, true, true).await?;
-    let roles = groups::memberships(&tx, *id)
-        .await?
-        .into_iter()
-        .map(|g| g.name)
-        .collect::<Vec<_>>();
+    let roles = ceiling(&tx, *id).await?;
     let token = format!("svc_{}", state.secrets.session_token()?);
     // Both representations are intentionally compact; callers can request this contract.
     let _compact = input.compact;
@@ -520,11 +534,7 @@ async fn generate_password(
     groups::lock_graph(&tx).await?;
     let current = account(&tx, *id).await?;
     let access = manage(&tx, &actor, &current, true, true).await?;
-    let roles = groups::memberships(&tx, *id)
-        .await?
-        .into_iter()
-        .map(|g| g.name)
-        .collect::<Vec<_>>();
+    let roles = ceiling(&tx, *id).await?;
     sql::exec(&tx,"UPDATE service_token SET revoked_at=now() WHERE service_id=$1 AND generated_password AND revoked_at IS NULL",vec![(*id).into()]).await?;
     let password = format!("spw_{}", state.secrets.session_token()?);
     let token_id = Uuid::new_v4();

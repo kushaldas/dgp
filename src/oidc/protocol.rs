@@ -1,6 +1,8 @@
 //! HTTP protocol boundaries and credential-bound, single-use OAuth artifacts.
 //!
 //! All issuance and grant inspection occurs under the directory graph lock.
+//! Client authentication and other cheap request validation happen first, so an
+//! unauthenticated caller cannot hold or queue on that lock.
 //! Token claims are data, never a substitute for the original live credential.
 pub(super) mod device;
 mod service_grants;
@@ -11,6 +13,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::Duration;
 use grindvakt::{AuthorizationRequest, OAuthError, OAuthErrorCode, provider::AuthorizedClaims};
 use sea_orm::{DatabaseTransaction, DbErr};
+use std::{sync::LazyLock, time::Duration as StdDuration};
 use tunnelbana_runtime::actix_web::{
     HttpRequest, ResponseError,
     cookie::{Cookie, SameSite},
@@ -104,6 +107,7 @@ impl ResponseError for Error {
                 StatusCode::from_u16(e.code.http_status()).unwrap_or(StatusCode::BAD_REQUEST)
             }
             Self::Directory(ApiError::Unavailable) => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Directory(ApiError::RateLimited) => StatusCode::TOO_MANY_REQUESTS,
             Self::Directory(_) => StatusCode::BAD_REQUEST,
         }
     }
@@ -120,11 +124,24 @@ impl ResponseError for Error {
             Self::Directory(ApiError::Unavailable) => HttpResponse::ServiceUnavailable()
                 .insert_header(("Cache-Control", "no-store"))
                 .json(json!({"error":"temporarily_unavailable"})),
+            Self::Directory(ApiError::RateLimited) => HttpResponse::TooManyRequests()
+                .insert_header(("Cache-Control", "no-store"))
+                .insert_header(("Retry-After", "60"))
+                .json(json!({"error":"temporarily_unavailable"})),
             Self::Directory(_) => HttpResponse::BadRequest()
                 .insert_header(("Cache-Control", "no-store"))
                 .json(json!({"error":"invalid_grant"})),
         }
     }
+}
+/// Browser authorization starts are unauthenticated and may create pending rows.
+/// Bound each peer (IPv6 by /64). No global bucket: one client must not be able
+/// to refuse every other user's sign-in.
+static AUTHORIZE_PEERS: LazyLock<admission::Window> =
+    LazyLock::new(|| admission::Window::new(600, StdDuration::from_secs(60), 65536));
+
+fn peer(http: &HttpRequest) -> Option<std::net::IpAddr> {
+    http.peer_addr().map(|address| address.ip())
 }
 fn response(value: grindvakt::Response) -> HttpResponse {
     let mut r =
@@ -201,6 +218,47 @@ fn client_hint(req: &HttpRequest, form: &[(String, String)]) -> Result<String, E
             .map(str::to_owned)
             .ok_or_else(|| OAuthError::invalid_client("missing client").into())
     }
+}
+/// Pin a `private_key_jwt` assertion to the exact token endpoint before Grindvakt sees it.
+///
+/// Grindvakt also accepts the issuer as audience. A signed request object has the
+/// issuer as its audience, so accepting it here would let an RP's request object
+/// double as a client assertion. Explicitly typed JWTs for other purposes are refused.
+fn check_client_assertion(form: &[(String, String)], token_endpoint: &str) -> Result<(), Error> {
+    let Some(assertion) = param(form, "client_assertion") else {
+        return Ok(());
+    };
+    let rejected = || Error::from(OAuthError::invalid_client("invalid client assertion"));
+    let decode = |part: Option<&str>| -> Result<Value, Error> {
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(part.ok_or_else(rejected)?)
+            .map_err(|_| rejected())?;
+        serde_json::from_slice(&bytes).map_err(|_| rejected())
+    };
+    let mut parts = assertion.split('.');
+    let header = decode(parts.next())?;
+    let claims = decode(parts.next())?;
+    if let Some(typ) = header.get("typ") {
+        let typ = typ.as_str().ok_or_else(rejected)?.to_ascii_lowercase();
+        let typ = typ.strip_prefix("application/").unwrap_or(&typ);
+        if !matches!(typ, "jwt" | "client-authentication+jwt") {
+            return Err(rejected());
+        }
+    }
+    let audience_ok = match claims.get("aud") {
+        Some(Value::String(value)) => value == token_endpoint,
+        Some(Value::Array(values)) => {
+            !values.is_empty()
+                && values
+                    .iter()
+                    .all(|value| value.as_str() == Some(token_endpoint))
+        }
+        _ => false,
+    };
+    if !audience_ok {
+        return Err(rejected());
+    }
+    Ok(())
 }
 async fn discovery(
     state: web::Data<AppState>,
@@ -382,7 +440,9 @@ async fn check_request(
             OAuthError::invalid_request("only code/query authorization is supported").into(),
         );
     }
-    if app.config.pkce_required
+    // A federated RP is not an administrator-reviewed client; its codes are
+    // always bound to S256 PKCE regardless of the template's setting.
+    if (app.config.pkce_required || req.client_id != app.name)
         && (req.code_challenge.is_none() || req.code_challenge_method.as_deref() != Some("S256"))
     {
         return Err(OAuthError::invalid_request("S256 PKCE required").into());
@@ -550,6 +610,10 @@ async fn authorize(
     state: web::Data<AppState>,
     http: HttpRequest,
 ) -> Result<HttpResponse, Error> {
+    if !AUTHORIZE_PEERS.admit(&admission::peer_key(peer(&http))) {
+        return Err(ApiError::RateLimited.into());
+    }
+    prune_expired(&state.db).await;
     let mut parameters = pairs(http.query_string())?;
     let op = parameters
         .iter()
@@ -568,11 +632,28 @@ async fn authorize(
         if client_id == app.name {
             None
         } else {
-            Some(resolve_federation_client(&state, &app, &client_id).await?)
+            Some(resolve_federation_client(&state, &app, &client_id, peer(&http)).await?)
         }
     } else {
         None
     };
+    // Reject unknown clients, unregistered redirects and malformed requests
+    // before taking the lock. Signed federated requests are verified under the
+    // lock because verification consumes their one-time identifier.
+    if staged.is_none() {
+        let app = application(&state.db, &state, op.as_deref().unwrap_or(&client_id)).await?;
+        let (provider, _) = if op.is_some() {
+            federation_provider(&state.db, &state, &app, registered_client(&app)).await?
+        } else {
+            provider(&state.db, &state, &app).await?
+        };
+        check_request(
+            &provider,
+            &app,
+            &AuthorizationRequest::from_pairs(&parameters)?,
+        )
+        .await?;
+    }
     let tx = state.db.begin().await?;
     groups::lock_graph(&tx).await?;
     let app = application(&tx, &state, op.as_deref().unwrap_or(&client_id)).await?;
@@ -731,7 +812,7 @@ async fn continue_authorization(
     key: Uuid,
     req: AuthorizationRequest,
 ) -> Result<HttpResponse, Error> {
-    let (access, _, granted, _) = allowed(tx, actor, app).await?;
+    let (access, _, granted, supplemental) = allowed(tx, actor, app).await?;
     let scopes = requested(&req);
     if scopes.is_empty() || !scopes.is_subset(&granted) {
         return Err(OAuthError::new(
@@ -740,6 +821,8 @@ async fn continue_authorization(
         )
         .into());
     }
+    // Consent covers every scope actually issued, including supplemental ones.
+    let issued: BTreeSet<String> = scopes.union(&supplemental).cloned().collect();
     let previous = sql::one(
         tx,
         "SELECT scopes FROM oauth_consent WHERE person_id=$1 AND client_id=$2 AND protocol_client_id=$3",
@@ -753,9 +836,14 @@ async fn continue_authorization(
     let consented = previous
         .map(|r| r.try_get::<Value>("", "scopes"))
         .transpose()?
-        .is_some_and(|s| s == json!(scopes));
-    let needs_consent = (app.config.consent_required && !consented) || req.has_prompt("consent");
-    if needs_consent {
+        .is_some_and(|s| s == json!(issued));
+    let federated = req.client_id != app.name;
+    if consent_needed(
+        app.config.consent_required,
+        federated,
+        consented,
+        req.has_prompt("consent"),
+    ) {
         if req.has_prompt("none") {
             return error_redirect(&req, provider, "consent_required");
         }
@@ -764,10 +852,33 @@ async fn continue_authorization(
         };
         let flow = security::token()?;
         let hash = security::token_hash(&flow);
-        sql::exec(tx,"INSERT INTO oauth_pending(token_hash,client_id,session_hash,request,expires_at) VALUES($1,$2,$3,$4,now()+interval '5 minutes')",vec![hash.clone().into(),app.id.into(),session.clone().into(),state.secrets.seal(&format!("oauth-pending:{hash}"),&req)?.into()]).await?;
-        return Ok(HttpResponse::Ok().json(json!({"consent_required":true,"flow":flow,"application":app.config.display_name,"client_id":req.client_id,"scopes":scopes})));
+        sql::exec(tx,"INSERT INTO oauth_pending(token_hash,client_id,session_hash,request,expires_at,consent_scopes) VALUES($1,$2,$3,$4,now()+interval '5 minutes',$5)",vec![hash.clone().into(),app.id.into(),session.clone().into(),state.secrets.seal(&format!("oauth-pending:{hash}"),&req)?.into(),json!(issued).into()]).await?;
+        // A federated RP must never be presented under the local template's name.
+        let client_name = if federated {
+            provider
+                .clients
+                .get(&req.client_id)
+                .await
+                .and_then(|client| client.client_name)
+        } else {
+            None
+        };
+        return Ok(HttpResponse::Ok().json(json!({"consent_required":true,"flow":flow,"application":app.config.display_name,"client_id":req.client_id,"federated":federated,"client_name":client_name,"scopes":issued})));
     }
     issue_code(tx, state, actor, app, provider, key, req).await
+}
+/// Decide whether a person must approve this release of claims.
+///
+/// Federated RPs are admitted by a trust anchor, not by an administrator who
+/// reviewed this template, so the template's `consent_required=false` never
+/// applies to them. An explicit `prompt=consent` always asks again.
+fn consent_needed(
+    consent_required: bool,
+    federated: bool,
+    consented: bool,
+    prompt_consent: bool,
+) -> bool {
+    ((consent_required || federated) && !consented) || prompt_consent
 }
 async fn consent(
     actor: Operator,
@@ -784,7 +895,10 @@ async fn consent(
     groups::lock_graph(&tx).await?;
     let access = actor.access(&tx).await?;
     let hash = security::token_hash(&input.flow);
-    let row=sql::one(&tx,"SELECT request,client_id FROM oauth_pending WHERE token_hash=$1 AND session_hash=$2 AND NOT login AND NOT consumed AND expires_at>now()",vec![hash.clone().into(),session.clone().into()]).await?.ok_or_else(invalid)?;
+    let row=sql::one(&tx,"SELECT request,client_id,consent_scopes FROM oauth_pending WHERE token_hash=$1 AND session_hash=$2 AND NOT login AND NOT consumed AND expires_at>now()",vec![hash.clone().into(),session.clone().into()]).await?.ok_or_else(invalid)?;
+    let shown: Value = row
+        .try_get::<Option<Value>>("", "consent_scopes")?
+        .ok_or_else(invalid)?;
     let req: AuthorizationRequest = state.secrets.open(
         &format!("oauth-pending:{hash}"),
         &row.try_get::<String>("", "request")?,
@@ -799,7 +913,14 @@ async fn consent(
     )
     .await?;
     let result = if input.approve {
-        sql::exec(&tx,"INSERT INTO oauth_consent(person_id,client_id,protocol_client_id,scopes) VALUES($1,$2,$3,$4) ON CONFLICT(person_id,client_id,protocol_client_id) DO UPDATE SET scopes=EXCLUDED.scopes",vec![access.person.ok_or(ApiError::Forbidden)?.into(),app.id.into(),req.client_id.clone().into(),json!(requested(&req)).into()]).await?;
+        // Approval covers exactly the scope set the person was shown. If the
+        // supplemental ceiling changed meanwhile, a fresh prompt is required.
+        let (_, _, _, supplemental) = allowed(&tx, &actor, &app).await?;
+        let issued: BTreeSet<String> = requested(&req).union(&supplemental).cloned().collect();
+        if json!(issued) != shown {
+            return Err(invalid());
+        }
+        sql::exec(&tx,"INSERT INTO oauth_consent(person_id,client_id,protocol_client_id,scopes) VALUES($1,$2,$3,$4) ON CONFLICT(person_id,client_id,protocol_client_id) DO UPDATE SET scopes=EXCLUDED.scopes",vec![access.person.ok_or(ApiError::Forbidden)?.into(),app.id.into(),req.client_id.clone().into(),json!(issued).into()]).await?;
         issue_code(&tx, &state, &actor, &app, &provider, key, req).await?
     } else {
         error_redirect(&req, &provider, "access_denied")?
@@ -986,28 +1107,44 @@ async fn grant<C: ConnectionTrait>(
 }
 /// CORS is scoped to the registered public application's redirect origins.
 fn cors_origin(http: &HttpRequest, app: &Application) -> Result<Option<String>, Error> {
-    let Some(origin) = http.headers().get("origin") else {
+    let Some(origin) = request_origin(http)? else {
         return Ok(None);
     };
-    let origin = origin
-        .to_str()
-        .map_err(|_| OAuthError::invalid_request("invalid Origin"))?;
-    if !app.config.public
-        || !app.config.redirect_uris.iter().any(|u| {
-            url::Url::parse(u)
-                .is_ok_and(|u| u.origin().ascii_serialization() == origin && origin != "null")
-        })
-    {
+    if !app.config.public || !origin_registered(&app.config.redirect_uris, origin) {
         return Err(OAuthError::invalid_request("unregistered browser origin").into());
     }
     Ok(Some(origin.to_string()))
 }
+fn request_origin(http: &HttpRequest) -> Result<Option<&str>, Error> {
+    http.headers()
+        .get("origin")
+        .map(|origin| {
+            origin
+                .to_str()
+                .map_err(|_| OAuthError::invalid_request("invalid Origin").into())
+        })
+        .transpose()
+}
+fn origin_registered(redirects: &[String], origin: &str) -> bool {
+    origin != "null"
+        && redirects
+            .iter()
+            .any(|u| url::Url::parse(u).is_ok_and(|u| u.origin().ascii_serialization() == origin))
+}
 /// A preflight carries no client identifier; it only permits known public origins.
+///
+/// One query reads only the public redirect lists: no per-client lookups and no
+/// secret decryption happen for this unauthenticated request.
 async fn preflight(state: web::Data<AppState>, http: HttpRequest) -> Result<HttpResponse, Error> {
-    let rows = sql::all(&state.db, "SELECT name FROM oauth_client WHERE deleted_at IS NULL AND config->>'public'='true' LIMIT 1024", vec![]).await?;
+    let rejected = || OAuthError::invalid_request("unregistered browser origin").into();
+    let origin = request_origin(&http)?.ok_or_else(rejected)?;
+    let rows = sql::all(&state.db, "SELECT config->'redirect_uris' AS redirect_uris FROM oauth_client WHERE deleted_at IS NULL AND config->>'public'='true' LIMIT 1024", vec![]).await?;
     for row in rows {
-        let app = application(&state.db, &state, &row.try_get::<String>("", "name")?).await?;
-        if let Ok(Some(origin)) = cors_origin(&http, &app) {
+        let redirects: Vec<String> = row
+            .try_get::<Option<Value>>("", "redirect_uris")?
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default();
+        if origin_registered(&redirects, origin) {
             return Ok(HttpResponse::NoContent()
                 .insert_header(("Access-Control-Allow-Origin", origin))
                 .insert_header(("Vary", "Origin"))
@@ -1016,7 +1153,7 @@ async fn preflight(state: web::Data<AppState>, http: HttpRequest) -> Result<Http
                 .finish());
         }
     }
-    Err(OAuthError::invalid_request("unregistered browser origin").into())
+    Err(rejected())
 }
 
 /// Permit a preliminary client-identity check without consuming replay state.
@@ -1059,19 +1196,57 @@ async fn token_for(
 ) -> Result<HttpResponse, Error> {
     let form = pairs(&body)?;
     let name = client_hint(&http, &form)?;
+    prune_expired(&state.db).await;
+    let grant_type = param(&form, "grant_type");
+    let machine = matches!(
+        grant_type,
+        Some("client_credentials" | service_grants::EXCHANGE | device::GRANT)
+    );
     let staged = if let Some(template) = &template {
         let app = application(&state.db, &state, template).await?;
         if !app.is_federation_op() {
             return Err(OAuthError::invalid_client("unknown federation OP").into());
         }
+        // A trust-chain registration only redeems person authorizations. It must
+        // never act as the template's bound service or device client.
+        if machine && name != app.name {
+            return Err(OAuthError::new(
+                OAuthErrorCode::UnauthorizedClient,
+                "grant type is not available to federated clients",
+            )
+            .into());
+        }
         Some(if name == app.name {
             registered_client(&app)
         } else {
-            resolve_federation_client(&state, &app, &name).await?
+            resolve_federation_client(&state, &app, &name, peer(&http)).await?
         })
     } else {
         None
     };
+    // Authenticate before the graph lock. This pass is only a gate: it uses a
+    // request-local replay store, and the registration is re-read and the
+    // client authenticated again under the lock before anything is issued.
+    {
+        let app = application(&state.db, &state, template.as_deref().unwrap_or(&name))
+            .await
+            .map_err(|_| OAuthError::invalid_client("unknown client"))?;
+        let (provider, _) = match &staged {
+            Some(client) => federation_provider(&state.db, &state, &app, client.clone()).await?,
+            None => provider(&state.db, &state, &app).await?,
+        };
+        let endpoint = provider.metadata.token_endpoint.clone();
+        check_client_assertion(&form, &endpoint)?;
+        if grant_type == Some(service_grants::EXCHANGE) {
+            // Token exchange has no client credential; its subject is a signed service token.
+            service_grants::subject(&state, param(&form, "subject_token").ok_or_else(invalid)?)?;
+        } else {
+            provider
+                .with_token_use_store(Arc::new(PreliminaryReplay))
+                .authenticate_client(&form, auth_header(&http)?, &endpoint)
+                .await?;
+        }
+    }
     let tx = state.db.begin().await?;
     groups::lock_graph(&tx).await?;
     let app = application(&tx, &state, template.as_deref().unwrap_or(&name))
@@ -1141,7 +1316,18 @@ async fn token_for(
         }
     };
     let value = param(&form, field).ok_or_else(invalid)?;
-    let grant = grant(&tx, &app, value, kind, Some(&authenticated.client_id)).await?;
+    let grant = match grant(&tx, &app, value, kind, Some(&authenticated.client_id)).await {
+        Ok(grant) => grant,
+        Err(Error::Directory(ApiError::Unavailable)) => return Err(ApiError::Unavailable.into()),
+        Err(error) => {
+            if kind == "refresh"
+                && retire_replayed_refresh(&tx, &app, value, &authenticated.client_id).await?
+            {
+                tx.commit().await?;
+            }
+            return Err(error);
+        }
+    };
     let current_claims = claims(
         &tx,
         &state,
@@ -1201,6 +1387,25 @@ async fn token_for(
             None,
         )
         .await?;
+    if kind == "refresh" {
+        // Grindvakt consumed the re-sealed copy above, never the presented
+        // token. Mark the presented token in the shared replay store as well,
+        // as ADR 0043 requires, before the durable consumption commits.
+        let payload = provider
+            .codec
+            .open_refresh_token(value)
+            .map_err(|_| invalid())?;
+        let now = Utc::now().timestamp().max(0) as u64;
+        let ttl = payload.exp.saturating_sub(now).saturating_add(61);
+        let first = state
+            .replay
+            .consume(&format!("refresh:{}", security::token_hash(value)), ttl)
+            .await
+            .map_err(|_| ApiError::Unavailable)?;
+        if !first {
+            return Err(invalid());
+        }
+    }
     sql::exec(
         &tx,
         "UPDATE oauth_artifact SET consumed=true WHERE token_hash=$1",
@@ -1263,6 +1468,28 @@ async fn token_for(
     }
     Ok(response.json(result))
 }
+/// Retire a grant whose already-rotated refresh token was presented again.
+///
+/// Rotation leaves exactly one live refresh token per grant. A second use of a
+/// consumed one means a copy leaked, and the server cannot tell which holder is
+/// legitimate, so the whole family is revoked (OAuth 2.0 Security BCP 4.14.2).
+/// Only the RP that the grant was issued to can trigger this.
+async fn retire_replayed_refresh(
+    tx: &DatabaseTransaction,
+    app: &Application,
+    value: &str,
+    client_id: &str,
+) -> Result<bool, ApiError> {
+    if value.len() > 16384 {
+        return Ok(false);
+    }
+    let retired = sql::exec(tx,"UPDATE oauth_grant SET revoked=true WHERE client_id=$1 AND rp_client_id=$2 AND NOT revoked AND id=(SELECT grant_id FROM oauth_artifact WHERE token_hash=$3 AND kind='refresh' AND consumed)",vec![app.id.into(),client_id.to_owned().into(),security::token_hash(value).into()]).await?.rows_affected()
+        > 0;
+    if retired {
+        tracing::warn!(event = "oauth_refresh_replay", client = %app.name);
+    }
+    Ok(retired)
+}
 fn bearer(req: &HttpRequest) -> Result<&str, Error> {
     auth_header(req)?
         .and_then(|h| {
@@ -1296,11 +1523,26 @@ async fn userinfo(
     http: HttpRequest,
     name: web::Path<String>,
 ) -> Result<HttpResponse, Error> {
+    // Reject absent, expired and already-retired bearers with one indexed read
+    // before waiting on the graph lock.
+    let token = bearer(&http)?;
+    if token.len() > 16384
+        || sql::one(
+            &state.db,
+            "SELECT 1 AS live FROM oauth_artifact WHERE token_hash=$1 AND kind='access' AND NOT consumed AND expires_at>now()",
+            vec![security::token_hash(token).into()],
+        )
+        .await?
+        .is_none()
+    {
+        return Err(Error::Bearer);
+    }
+    // UserInfo only reads; a shared lock still waits for graph mutations.
     let tx = state.db.begin().await?;
-    groups::lock_graph(&tx).await?;
+    groups::lock_graph_shared(&tx).await?;
     let app = application(&tx, &state, &name).await?;
     let cors = cors_origin(&http, &app)?;
-    let grant = grant(&tx, &app, bearer(&http)?, "access", None)
+    let grant = grant(&tx, &app, token, "access", None)
         .await
         .map_err(|e| match e {
             Error::Directory(ApiError::Unavailable) => e,
@@ -1339,13 +1581,13 @@ async fn introspect(
 ) -> Result<HttpResponse, Error> {
     let form = pairs(&body)?;
     let name = client_hint(&http, &form)?;
-    let tx = state.db.begin().await?;
-    groups::lock_graph(&tx).await?;
-    let app = application(&tx, &state, &name).await?;
+    // Authenticate first; client registrations change only under the graph lock,
+    // and the grant itself is re-validated under the lock below.
+    let app = application(&state.db, &state, &name).await?;
     if app.config.public {
         return Err(OAuthError::invalid_client("confidential client required").into());
     }
-    let (provider, _) = provider(&tx, &state, &app).await?;
+    let (provider, _) = provider(&state.db, &state, &app).await?;
     provider
         .authenticate_client(
             &form,
@@ -1355,6 +1597,13 @@ async fn introspect(
         .await?;
     let value =
         param(&form, "token").ok_or_else(|| OAuthError::invalid_request("missing token"))?;
+    // Introspection only reads; a shared lock still waits for graph mutations.
+    let tx = state.db.begin().await?;
+    groups::lock_graph_shared(&tx).await?;
+    let app = application(&tx, &state, &name).await?;
+    if app.config.public {
+        return Err(OAuthError::invalid_client("confidential client required").into());
+    }
     let response = match grant(&tx, &app, value, "access", Some(&app.name)).await {
         Ok(grant) => {
             let payload = provider
@@ -1376,10 +1625,9 @@ async fn revoke(
 ) -> Result<HttpResponse, Error> {
     let form = pairs(&body)?;
     let name = client_hint(&http, &form)?;
-    let tx = state.db.begin().await?;
-    groups::lock_graph(&tx).await?;
-    let app = application(&tx, &state, &name).await?;
-    let (provider, _) = provider(&tx, &state, &app).await?;
+    // Authenticate before the graph lock; the revocation itself runs under it.
+    let app = application(&state.db, &state, &name).await?;
+    let (provider, _) = provider(&state.db, &state, &app).await?;
     provider
         .authenticate_client(
             &form,
@@ -1389,8 +1637,12 @@ async fn revoke(
         .await?;
     let value =
         param(&form, "token").ok_or_else(|| OAuthError::invalid_request("missing token"))?;
+    let tx = state.db.begin().await?;
+    groups::lock_graph(&tx).await?;
+    let app = application(&tx, &state, &name).await?;
     // Retire the entire token family, including a refresh token already replaced.
-    sql::exec(&tx,"UPDATE oauth_grant SET revoked=true WHERE client_id=$1 AND id IN (SELECT grant_id FROM oauth_artifact WHERE token_hash=$2 AND kind IN ('access','refresh'))",vec![app.id.into(),security::token_hash(value).into()]).await?;
+    // Only tokens issued to the authenticated client are affected (RFC 7009 2.1).
+    sql::exec(&tx,"UPDATE oauth_grant SET revoked=true WHERE client_id=$1 AND rp_client_id=$3 AND id IN (SELECT grant_id FROM oauth_artifact WHERE token_hash=$2 AND kind IN ('access','refresh'))",vec![app.id.into(),security::token_hash(value).into(),app.name.clone().into()]).await?;
     tx.commit().await?;
     Ok(HttpResponse::Ok().finish())
 }
@@ -1527,6 +1779,82 @@ mod tests {
                 grindvakt::jwt::sign(key, &claims, Some("oauth-authz-req+jwt")).unwrap(),
             ),
         ]
+    }
+
+    #[test]
+    fn federated_clients_always_need_consent() {
+        // A template's consent_required=false only covers its own registration.
+        assert!(!consent_needed(false, false, false, false));
+        assert!(consent_needed(false, true, false, false));
+        assert!(consent_needed(true, false, false, false));
+        assert!(consent_needed(true, true, false, false));
+        // A recorded approval for the exact scope set is reused...
+        assert!(!consent_needed(true, true, true, false));
+        assert!(!consent_needed(false, true, true, false));
+        // ...unless the RP explicitly asks for a fresh prompt.
+        assert!(consent_needed(false, false, true, true));
+        assert!(consent_needed(false, true, true, true));
+    }
+
+    fn assertion(header: Value, claims: Value) -> Vec<(String, String)> {
+        let encode = |value: &Value| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
+        };
+        vec![(
+            "client_assertion".into(),
+            format!("{}.{}.signature", encode(&header), encode(&claims)),
+        )]
+    }
+
+    #[test]
+    fn client_assertion_audience_is_pinned_to_the_token_endpoint() {
+        let endpoint = "https://op.example/oauth2/openid/app/token";
+        let issuer = "https://op.example/oauth2/openid/app";
+        assert!(check_client_assertion(&[], endpoint).is_ok());
+        for (header, aud, accepted) in [
+            (json!({"alg":"ES256"}), json!(endpoint), true),
+            (json!({"alg":"ES256","typ":"JWT"}), json!([endpoint]), true),
+            (
+                json!({"alg":"ES256","typ":"client-authentication+jwt"}),
+                json!(endpoint),
+                true,
+            ),
+            // A request object is addressed to the issuer and must not authenticate.
+            (json!({"alg":"ES256"}), json!(issuer), false),
+            (json!({"alg":"ES256"}), json!([endpoint, issuer]), false),
+            (json!({"alg":"ES256"}), json!([]), false),
+            (
+                json!({"alg":"ES256","typ":"oauth-authz-req+jwt"}),
+                json!(endpoint),
+                false,
+            ),
+            (
+                json!({"alg":"ES256","typ":"entity-statement+jwt"}),
+                json!(endpoint),
+                false,
+            ),
+        ] {
+            let form = assertion(header.clone(), json!({"iss":"rp","aud":aud}));
+            assert_eq!(
+                check_client_assertion(&form, endpoint).is_ok(),
+                accepted,
+                "{header} {aud}"
+            );
+        }
+        let malformed = vec![("client_assertion".into(), "not-a-jwt".into())];
+        assert!(check_client_assertion(&malformed, endpoint).is_err());
+    }
+
+    #[test]
+    fn preflight_origins_match_registered_redirect_origins() {
+        let redirects = vec![
+            "https://app.example:8443/callback".to_owned(),
+            "com.example.app://cb".to_owned(),
+        ];
+        assert!(origin_registered(&redirects, "https://app.example:8443"));
+        assert!(!origin_registered(&redirects, "https://app.example"));
+        assert!(!origin_registered(&redirects, "https://evil.example"));
+        assert!(!origin_registered(&redirects, "null"));
     }
 
     #[tokio::test]
