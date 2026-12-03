@@ -21,6 +21,9 @@ fi
 if [ "${DGP_TEST_TELEMETRY_OUTAGE:-0}" = 1 ]; then
     exec uv run --locked pytest tests/test_telemetry_outage.py
 fi
+if [ -n "${DGP_TEST_VALKEY_OUTAGE:-}" ]; then
+    exec uv run --locked pytest tests/test_valkey_outage.py
+fi
 if [ "${DGP_TEST_MONITORING_LOGS:-0}" = 1 ]; then
     exec uv run --locked pytest tests/test_monitoring_logs.py
 fi

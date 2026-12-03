@@ -10,6 +10,8 @@ use crate::{api::AppState, auth::Operator, error::ApiError, groups, security, sq
 use chrono::{DateTime, Utc};
 use grindvakt::{
     Client, ClientStore, Provider, ProviderMetadata, TokenCodec, TokenLifetimes, TokenUseStore,
+    federation::{self, TrustAnchors},
+    jose_rs::jwk::JwkSet,
 };
 use sea_orm::{ConnectionTrait, TransactionTrait};
 use serde::{Deserialize, Serialize};
@@ -111,6 +113,61 @@ fn yes() -> bool {
 fn refresh_default() -> u64 {
     43200
 }
+fn entity_configuration_lifetime() -> u64 {
+    86400
+}
+fn federation_cache_ttl() -> u64 {
+    3600
+}
+fn request_object_max_age() -> u64 {
+    300
+}
+
+/// A pinned federation authority. Keys are public JWK objects, never local filenames.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrustAnchorConfig {
+    /// Exact HTTPS entity identifier of the pinned authority.
+    entity_id: String,
+    /// Pre-distributed public keys accepted for the authority.
+    keys: Vec<Value>,
+}
+
+/// Optional OpenID Federation OP behavior for one isolated application issuer.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FederationConfig {
+    /// Resolve unknown RP entity IDs through the pinned anchors. Explicit registration is default.
+    #[serde(default)]
+    automatic_registration: bool,
+    /// Superior entity identifiers published in this OP's entity statement.
+    #[serde(default)]
+    authority_hints: Vec<String>,
+    /// Authorities permitted to vouch for automatically registered RPs.
+    #[serde(default)]
+    trust_anchors: Vec<TrustAnchorConfig>,
+    /// Lifetime of each freshly generated OP entity statement.
+    #[serde(default = "entity_configuration_lifetime")]
+    entity_configuration_lifetime: u64,
+    /// Maximum local reuse of a trust-chain-resolved registration.
+    #[serde(default = "federation_cache_ttl")]
+    rp_cache_ttl: u64,
+    /// Maximum age accepted for a signed authorization request object.
+    #[serde(default = "request_object_max_age")]
+    request_object_max_age: u64,
+    /// Optional organization name published under `federation_entity`.
+    #[serde(default)]
+    organization_name: Option<String>,
+    /// Optional HTTPS organization homepage published in the entity statement.
+    #[serde(default)]
+    organization_uri: Option<String>,
+    /// Trust mark objects copied to the root of the signed entity statement.
+    #[serde(default)]
+    trust_marks: Vec<Value>,
+    /// Optional bounded PEM roots for private federation test/deployment PKI.
+    #[serde(default)]
+    ca_pem: Option<String>,
+}
 
 /// The stored configuration is also the revision-checked administrative contract.
 #[derive(Clone, Serialize, Deserialize)]
@@ -143,6 +200,9 @@ struct Config {
     legacy_crypto: bool,
     #[serde(default = "refresh_default")]
     refresh_expiry: u64,
+    #[serde(default)]
+    /// Enable OpenID Federation metadata while retaining explicit registration by default.
+    federation: Option<FederationConfig>,
 }
 
 /// Load encrypted secrets only inside an authorized management/protocol path.
@@ -153,6 +213,15 @@ struct Application {
     secret: Option<String>,
     service_hash: Option<String>,
     revision: i64,
+}
+impl Application {
+    fn issuer(&self, state: &AppState) -> String {
+        format!("{}/oauth2/openid/{}", state.origin, self.name)
+    }
+
+    fn is_federation_op(&self) -> bool {
+        self.config.federation.is_some()
+    }
 }
 async fn application<C: ConnectionTrait>(
     db: &C,
@@ -179,6 +248,23 @@ async fn application<C: ConnectionTrait>(
         revision: row.try_get("", "revision")?,
         service_hash: row.try_get("", "service_hash")?,
     })
+}
+
+/// Load an application by its internal key when a protected flow already chose it.
+async fn application_id<C: ConnectionTrait>(
+    db: &C,
+    state: &AppState,
+    id: Uuid,
+) -> Result<Application, ApiError> {
+    let name = sql::one(
+        db,
+        "SELECT name FROM oauth_client WHERE id=$1 AND deleted_at IS NULL",
+        vec![id.into()],
+    )
+    .await?
+    .ok_or(ApiError::NotFound)?
+    .try_get::<String>("", "name")?;
+    application(db, state, &name).await
 }
 fn scope_valid(value: &str) -> bool {
     !value.is_empty()
@@ -234,6 +320,9 @@ async fn validate<C: ConnectionTrait>(db: &C, config: &Config) -> Result<(), Api
         {
             return Err(ApiError::Invalid("landing URL must use HTTPS"));
         }
+    }
+    if let Some(federation) = &config.federation {
+        validate_federation(federation)?;
     }
     if config.scope_map.len() + config.supplemental_scope_map.len() > 128
         || config.claim_map.len() > 32
@@ -311,6 +400,72 @@ async fn validate<C: ConnectionTrait>(db: &C, config: &Config) -> Result<(), Api
             return Err(ApiError::Invalid("map refers to an absent group"));
         }
     }
+    Ok(())
+}
+
+/// Bound every operator-controlled federation input before it reaches JOSE or HTTP code.
+fn validate_federation(config: &FederationConfig) -> Result<(), ApiError> {
+    let valid_entity = |value: &str| {
+        url::Url::parse(value).is_ok_and(|url| {
+            value.len() <= 2048
+                && url.scheme() == "https"
+                && url.host_str().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+        })
+    };
+    if (config.automatic_registration && config.trust_anchors.is_empty())
+        || config.trust_anchors.len() > 16
+        || config.authority_hints.len() > 16
+        || config
+            .authority_hints
+            .iter()
+            .any(|value| !valid_entity(value))
+        || !(60..=604800).contains(&config.entity_configuration_lifetime)
+        || !(60..=86400).contains(&config.rp_cache_ttl)
+        || !(30..=3600).contains(&config.request_object_max_age)
+        || config.trust_marks.len() > 32
+        || config.ca_pem.as_ref().is_some_and(|pem| pem.len() > 65536)
+        || config.organization_name.as_ref().is_some_and(|value| {
+            value.is_empty() || value.len() > 256 || value.chars().any(char::is_control)
+        })
+        || config
+            .organization_uri
+            .as_ref()
+            .is_some_and(|value| !valid_entity(value))
+    {
+        return Err(ApiError::Invalid("invalid OpenID Federation configuration"));
+    }
+    let mut ids = BTreeSet::new();
+    for anchor in &config.trust_anchors {
+        if !valid_entity(&anchor.entity_id)
+            || !ids.insert(&anchor.entity_id)
+            || anchor.keys.is_empty()
+            || anchor.keys.len() > 16
+            || anchor.keys.iter().any(|key| {
+                serde_json::from_value::<grindvakt::jose_rs::jwk::Jwk>(key.clone()).map_or(
+                    true,
+                    |key| {
+                        key.kty == "oct"
+                            || key.d.is_some()
+                            || key.p.is_some()
+                            || key.q.is_some()
+                            || key.dp.is_some()
+                            || key.dq.is_some()
+                            || key.qi.is_some()
+                            || key.k.is_some()
+                            || key.priv_.is_some()
+                    },
+                )
+            })
+        {
+            return Err(ApiError::Invalid("invalid OpenID Federation trust anchor"));
+        }
+    }
+    crate::outbound::client_with_ca_pem(config.ca_pem.as_deref().map(str::as_bytes))
+        .map_err(|_| ApiError::Invalid("invalid OpenID Federation CA trust"))?;
     Ok(())
 }
 
@@ -516,6 +671,14 @@ async fn update(
         vec![app.id.into(), json!(input.config).into()],
     )
     .await?;
+    // Cached RP metadata is authorized by both the trust chain and this exact
+    // administrator-controlled template revision. Never carry it across edits.
+    sql::exec(
+        &tx,
+        "DELETE FROM oauth_federation_client WHERE oauth_client_id=$1",
+        vec![app.id.into()],
+    )
+    .await?;
     let updated = application(&tx, &state, &name).await?;
     if app.config.legacy_crypto != updated.config.legacy_crypto {
         new_key(&tx, &state, &updated, Utc::now()).await?;
@@ -648,6 +811,253 @@ async fn revoke_key(
     Ok(HttpResponse::NoContent().finish())
 }
 
+/// Convert already validated public anchor JSON into Grindvakt's key sets.
+fn federation_anchors(config: &FederationConfig) -> Result<TrustAnchors, ApiError> {
+    let mut anchors = TrustAnchors::new();
+    for anchor in &config.trust_anchors {
+        let keys = anchor
+            .keys
+            .iter()
+            .map(|key| serde_json::from_value(key.clone()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| ApiError::Unavailable)?;
+        anchors.insert(anchor.entity_id.clone(), JwkSet { keys });
+    }
+    Ok(anchors)
+}
+
+/// Accept only bounded HTTPS RP endpoints without credentials or fragments.
+fn federation_redirect(value: &str) -> bool {
+    url::Url::parse(value).is_ok_and(|url| {
+        value.len() <= 2048
+            && url.scheme() == "https"
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.fragment().is_none()
+    })
+}
+
+/// Federation entity identifiers are endpoint bases, never query-bearing redirects.
+fn federation_entity(value: &str) -> bool {
+    federation_redirect(value) && url::Url::parse(value).is_ok_and(|url| url.query().is_none())
+}
+
+/// Read a string array without allowing non-string values to become registrations.
+fn metadata_strings(metadata: &Value, name: &str) -> Option<Vec<String>> {
+    metadata
+        .get(name)?
+        .as_array()?
+        .iter()
+        .map(|value| value.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Refuse policies that the plaintext UserInfo endpoint cannot honor.
+fn validate_federation_response_policy(
+    policy: &grindvakt::client::ResponsePolicy,
+) -> Result<(), ApiError> {
+    if policy.userinfo_encrypted_response_alg.is_some()
+        || policy.userinfo_encrypted_response_enc.is_some()
+    {
+        return Err(ApiError::Invalid("UserInfo encryption is not supported"));
+    }
+    Ok(())
+}
+
+/// Revalidate snapshots written by earlier application versions before use.
+fn decode_federation_client(value: Value) -> Result<Client, ApiError> {
+    let client: Client = serde_json::from_value(value).map_err(|_| ApiError::Unavailable)?;
+    validate_federation_response_policy(&client.response_policy)?;
+    Ok(client)
+}
+
+/// Resolve one RP only through pinned anchors, then cache no longer than signed trust permits.
+async fn resolve_federation_client(
+    state: &AppState,
+    app: &Application,
+    entity_id: &str,
+) -> Result<Client, ApiError> {
+    let config = app.config.federation.as_ref().ok_or(ApiError::NotFound)?;
+    if !config.automatic_registration {
+        return Err(ApiError::NotFound);
+    }
+    if entity_id.len() > 2048 || !federation_entity(entity_id) {
+        return Err(ApiError::Invalid("invalid federation client entity ID"));
+    }
+    if let Some(row) = sql::one(
+        &state.db,
+        "SELECT client FROM oauth_federation_client WHERE oauth_client_id=$1 AND entity_id=$2 AND template_revision=$3 AND expires_at>clock_timestamp()",
+        vec![app.id.into(), entity_id.into(), app.revision.into()],
+    )
+    .await?
+    {
+        return decode_federation_client(row.try_get("", "client")?);
+    }
+
+    let http = crate::outbound::client_with_ca_pem(config.ca_pem.as_deref().map(str::as_bytes))
+        .map_err(|_| ApiError::Unavailable)?;
+    let resolved =
+        federation::resolve_via_trust_anchors(&http, entity_id, &federation_anchors(config)?)
+            .await
+            .map_err(|_| ApiError::Invalid("federation client could not be resolved"))?;
+    let metadata = resolved
+        .metadata
+        .get("openid_relying_party")
+        .ok_or(ApiError::Invalid(
+            "resolved entity is not an OpenID relying party",
+        ))?;
+    let redirects = metadata_strings(metadata, "redirect_uris").unwrap_or_default();
+    let automatic = metadata_strings(metadata, "client_registration_types")
+        .is_some_and(|values| values.iter().any(|value| value == "automatic"));
+    if !automatic
+        || redirects.is_empty()
+        || redirects.len() > 32
+        || redirects.iter().any(|value| !federation_redirect(value))
+        || ["response_types", "grant_types"]
+            .iter()
+            .any(|name| metadata.get(*name).is_some() && metadata_strings(metadata, name).is_none())
+        || metadata
+            .get("token_endpoint_auth_method")
+            .and_then(Value::as_str)
+            != Some(grindvakt::client::AUTH_PRIVATE_KEY_JWT)
+        || metadata_strings(metadata, "response_types")
+            .is_some_and(|values| !values.iter().any(|value| value == "code"))
+        || metadata_strings(metadata, "grant_types")
+            .is_some_and(|values| !values.iter().any(|value| value == "authorization_code"))
+    {
+        return Err(ApiError::Invalid("incompatible federation client metadata"));
+    }
+    let subject_type = metadata
+        .get("subject_type")
+        .and_then(Value::as_str)
+        .unwrap_or("public");
+    if !matches!(subject_type, "public" | "pairwise") {
+        return Err(ApiError::Invalid("unsupported federation subject type"));
+    }
+    let jwks = federation::entity_metadata_jwks(&http, metadata, entity_id, &resolved.subject_jwks)
+        .await
+        .map_err(|_| ApiError::Invalid("federation client keys could not be resolved"))?;
+    if jwks.keys.is_empty() || jwks.keys.len() > 32 {
+        return Err(ApiError::Invalid("invalid federation client keys"));
+    }
+    let allowed: BTreeSet<_> = app
+        .config
+        .scope_map
+        .values()
+        .chain(app.config.supplemental_scope_map.values())
+        .flatten()
+        .cloned()
+        .collect();
+    let registered = metadata
+        .get("scope")
+        .and_then(Value::as_str)
+        .map(|scope| scope.split_whitespace().collect::<BTreeSet<_>>());
+    let scopes = allowed
+        .iter()
+        .filter(|scope| {
+            registered
+                .as_ref()
+                .is_none_or(|values| values.contains(scope.as_str()))
+        })
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let response_policy: grindvakt::client::ResponsePolicy =
+        serde_json::from_value(metadata.clone())
+            .map_err(|_| ApiError::Invalid("invalid relying party response policy"))?;
+    validate_federation_response_policy(&response_policy)?;
+    if subject_type == "pairwise" {
+        if let Some(sector_uri) = response_policy.sector_identifier_uri.as_deref() {
+            if !federation_redirect(sector_uri) {
+                return Err(ApiError::Invalid("invalid pairwise sector URI"));
+            }
+            let response = http
+                .get(sector_uri)
+                .await
+                .map_err(|_| ApiError::Invalid("pairwise sector could not be fetched"))?;
+            if response.status != 200 || response.body.len() > 65536 {
+                return Err(ApiError::Invalid("invalid pairwise sector response"));
+            }
+            let registered: Vec<String> = serde_json::from_slice(&response.body)
+                .map_err(|_| ApiError::Invalid("invalid pairwise sector response"))?;
+            if redirects
+                .iter()
+                .any(|redirect| !registered.contains(redirect))
+            {
+                return Err(ApiError::Invalid(
+                    "pairwise sector does not contain every redirect URI",
+                ));
+            }
+        } else {
+            let sectors: BTreeSet<_> = redirects
+                .iter()
+                .filter_map(|redirect| {
+                    url::Url::parse(redirect)
+                        .ok()
+                        .and_then(|url| url.host_str().map(str::to_owned))
+                })
+                .collect();
+            if sectors.len() != 1 {
+                return Err(ApiError::Invalid(
+                    "pairwise clients require one redirect sector",
+                ));
+            }
+        }
+    }
+    let client = Client {
+        client_id: entity_id.to_owned(),
+        client_secret: None,
+        redirect_uris: redirects,
+        response_types: vec!["code".into()],
+        // Never widen the grants authorized by the signed registration.
+        grant_types: metadata_strings(metadata, "grant_types")
+            .unwrap_or_else(|| vec!["authorization_code".into()])
+            .into_iter()
+            .filter(|grant| matches!(grant.as_str(), "authorization_code" | "refresh_token"))
+            .collect(),
+        token_endpoint_auth_method: grindvakt::client::AUTH_PRIVATE_KEY_JWT.into(),
+        jwks: Some(jwks),
+        scope: Some(scopes),
+        subject_type: subject_type.into(),
+        client_name: metadata
+            .get("client_name")
+            .and_then(Value::as_str)
+            .filter(|value| value.len() <= 256 && !value.chars().any(char::is_control))
+            .map(str::to_owned),
+        response_policy,
+    };
+    let now = Utc::now().timestamp().max(0) as u64;
+    let trust_expiry = resolved
+        .exp
+        .filter(|expiry| *expiry > now)
+        .ok_or(ApiError::Invalid("federation trust has expired"))?;
+    let expiry = now.saturating_add(config.rp_cache_ttl).min(trust_expiry);
+    sql::exec(
+        &state.db,
+        "INSERT INTO oauth_federation_client(oauth_client_id,entity_id,client,template_revision,expires_at) VALUES($1,$2,$3,$4,to_timestamp($5)) ON CONFLICT(oauth_client_id,entity_id) DO UPDATE SET client=EXCLUDED.client,template_revision=EXCLUDED.template_revision,expires_at=EXCLUDED.expires_at",
+        vec![app.id.into(), entity_id.into(), json!(client).into(), app.revision.into(), (expiry as i64).into()],
+    )
+    .await?;
+    Ok(client)
+}
+
+/// Re-read a cached registration in the transaction consuming protected flow state.
+async fn cached_federation_client<C: ConnectionTrait>(
+    db: &C,
+    app: &Application,
+    entity_id: &str,
+) -> Result<Client, ApiError> {
+    let row = sql::one(
+        db,
+        "SELECT client FROM oauth_federation_client WHERE oauth_client_id=$1 AND entity_id=$2 AND template_revision=$3 AND expires_at>clock_timestamp()",
+        vec![app.id.into(), entity_id.into(), app.revision.into()],
+    )
+    .await?
+    .ok_or(ApiError::Unauthorized)?;
+    decode_federation_client(row.try_get("", "client")?)
+}
+
 /// Client snapshots are created while holding the same graph lock as registration changes.
 struct Snapshot(Client);
 #[async_trait::async_trait]
@@ -666,11 +1076,61 @@ impl TokenUseStore for Replay {
         Err("token issuance requires a directory transaction".into())
     }
 }
-/// Build with the current signing/sealing key and retained decryption-only keys.
+/// Project one administrator-managed registration into Grindvakt's client model.
+fn registered_client(app: &Application) -> Client {
+    let scopes: BTreeSet<_> = app
+        .config
+        .scope_map
+        .values()
+        .chain(app.config.supplemental_scope_map.values())
+        .flatten()
+        .cloned()
+        .collect();
+    Client {
+        client_id: app.name.clone(),
+        client_secret: app.secret.clone(),
+        redirect_uris: app.config.redirect_uris.clone(),
+        response_types: vec!["code".into()],
+        grant_types: vec!["authorization_code".into(), "refresh_token".into()],
+        token_endpoint_auth_method: if app.config.public {
+            "none"
+        } else {
+            "client_secret_basic"
+        }
+        .into(),
+        jwks: None,
+        scope: Some(scopes.into_iter().collect::<Vec<_>>().join(" ")),
+        subject_type: "public".into(),
+        client_name: Some(app.config.display_name.clone()),
+        response_policy: Default::default(),
+    }
+}
+
+/// Build an ordinary manually registered client provider.
 async fn provider<C: ConnectionTrait>(
     db: &C,
     state: &AppState,
     app: &Application,
+) -> Result<(Provider, Uuid), ApiError> {
+    provider_with_client(db, state, app, registered_client(app), false).await
+}
+
+/// Build the same isolated issuer with a trust-chain-resolved registration snapshot.
+async fn federation_provider<C: ConnectionTrait>(
+    db: &C,
+    state: &AppState,
+    app: &Application,
+    client: Client,
+) -> Result<(Provider, Uuid), ApiError> {
+    provider_with_client(db, state, app, client, true).await
+}
+
+async fn provider_with_client<C: ConnectionTrait>(
+    db: &C,
+    state: &AppState,
+    app: &Application,
+    client: Client,
+    federation: bool,
 ) -> Result<(Provider, Uuid), ApiError> {
     let rows=sql::all(db,"SELECT * FROM oauth_key WHERE client_id=$1 AND activate_at<=now() ORDER BY activate_at DESC LIMIT 128",vec![app.id.into()]).await?;
     // A revoked newest key does not silently reactivate an older signing key.
@@ -707,28 +1167,18 @@ async fn provider<C: ConnectionTrait>(
         .flatten()
         .cloned()
         .collect();
-    let client = Client {
-        client_id: app.name.clone(),
-        client_secret: app.secret.clone(),
-        redirect_uris: app.config.redirect_uris.clone(),
-        response_types: vec!["code".into()],
-        grant_types: vec!["authorization_code".into(), "refresh_token".into()],
-        token_endpoint_auth_method: if app.config.public {
-            "none"
-        } else {
-            "client_secret_basic"
-        }
-        .into(),
-        jwks: None,
-        scope: Some(scopes.iter().cloned().collect::<Vec<_>>().join(" ")),
-        subject_type: "public".into(),
-        client_name: Some(app.config.display_name.clone()),
-        response_policy: Default::default(),
-    };
-    let issuer = format!("{}/oauth2/openid/{}", state.origin, app.name);
+    let issuer = app.issuer(state);
     let mut metadata = ProviderMetadata::new(&issuer, &issuer);
-    metadata.authorization_endpoint = format!("{}/ui/oauth2", state.origin);
-    metadata.token_endpoint = format!("{}/oauth2/token", state.origin);
+    metadata.authorization_endpoint = if federation {
+        format!("{}/ui/oauth2?op={}", state.origin, app.name)
+    } else {
+        format!("{}/ui/oauth2", state.origin)
+    };
+    metadata.token_endpoint = if federation {
+        format!("{issuer}/token")
+    } else {
+        format!("{}/oauth2/token", state.origin)
+    };
     metadata.jwks_uri = format!("{issuer}/public_key.jwk");
     metadata.scopes_supported = scopes.into_iter().collect();
     metadata.extra.insert(
@@ -754,6 +1204,14 @@ async fn provider<C: ConnectionTrait>(
     )
     .map_err(|_| ApiError::Unavailable)?
     .with_authorization_response_iss();
+    if federation {
+        provider = provider.with_caller_managed_pairwise_subjects();
+        provider.metadata.request_parameter_supported = true;
+        provider.metadata.extra.insert(
+            "client_registration_types_supported".into(),
+            json!(["automatic"]),
+        );
+    }
     provider.metadata.response_types_supported = vec!["code".into()];
     provider.metadata.response_modes_supported = vec!["query".into()];
     provider.metadata.grant_types_supported = vec![
@@ -778,7 +1236,9 @@ async fn provider<C: ConnectionTrait>(
         );
     }
     provider.metadata.token_endpoint_auth_methods_supported = vec![
-        if app.config.public {
+        if federation {
+            grindvakt::client::AUTH_PRIVATE_KEY_JWT
+        } else if app.config.public {
             "none"
         } else {
             "client_secret_basic"
@@ -786,6 +1246,91 @@ async fn provider<C: ConnectionTrait>(
         .into(),
     ];
     Ok((provider, id))
+}
+
+/// Publish the OP leaf with the same active key and endpoints used for protocol issuance.
+async fn entity_configuration<C: ConnectionTrait>(
+    db: &C,
+    state: &AppState,
+    app: &Application,
+) -> Result<String, ApiError> {
+    let federation = app.config.federation.as_ref().ok_or(ApiError::NotFound)?;
+    let rows = sql::all(
+        db,
+        "SELECT * FROM oauth_key WHERE client_id=$1 AND activate_at<=now() ORDER BY activate_at DESC LIMIT 128",
+        vec![app.id.into()],
+    )
+    .await?;
+    let current = rows.first().ok_or(ApiError::Unavailable)?;
+    if current.try_get::<bool>("", "signing_revoked")? {
+        return Err(ApiError::Unavailable);
+    }
+    let id: Uuid = current.try_get("", "id")?;
+    let material: KeyMaterial = state.secrets.open(
+        &format!("oauth-key:{id}"),
+        &current.try_get::<String>("", "material")?,
+    )?;
+    let signing = grindvakt::signing_key_from_jwk_json(&material.jwk.to_string(), None, None)
+        .map_err(|_| ApiError::Unavailable)?;
+    let keys = rows
+        .iter()
+        .filter_map(|row| {
+            (!row.try_get::<bool>("", "signing_revoked").ok()?).then(|| {
+                row.try_get::<Value>("", "public_jwk")
+                    .ok()
+                    .and_then(|value| serde_json::from_value(value).ok())
+            })?
+        })
+        .collect();
+    let public = JwkSet { keys };
+    let (mut provider, _) = provider(db, state, app).await?;
+    provider.metadata.authorization_endpoint =
+        format!("{}/ui/oauth2?op={}", state.origin, app.name);
+    provider.metadata.token_endpoint = format!("{}/token", app.issuer(state));
+    if federation.automatic_registration {
+        provider
+            .metadata
+            .token_endpoint_auth_methods_supported
+            .push(grindvakt::client::AUTH_PRIVATE_KEY_JWT.into());
+        // The global handlers only authenticate explicit registrations.
+        provider.metadata.extra.remove("introspection_endpoint");
+        provider.metadata.extra.remove("revocation_endpoint");
+    }
+    provider.metadata.subject_types_supported = if federation.automatic_registration {
+        vec!["public".into(), "pairwise".into()]
+    } else {
+        vec!["public".into()]
+    };
+    provider.metadata.request_parameter_supported = federation.automatic_registration;
+    let registration_types = if federation.automatic_registration {
+        json!(["explicit", "automatic"])
+    } else {
+        json!(["explicit"])
+    };
+    provider.metadata.extra.insert(
+        "client_registration_types_supported".into(),
+        registration_types,
+    );
+    let mut metadata = json!({"openid_provider": provider.discovery_document()});
+    if federation.organization_name.is_some() || federation.organization_uri.is_some() {
+        metadata["federation_entity"] = json!({});
+        if let Some(value) = &federation.organization_name {
+            metadata["federation_entity"]["organization_name"] = value.clone().into();
+        }
+        if let Some(value) = &federation.organization_uri {
+            metadata["federation_entity"]["homepage_uri"] = value.clone().into();
+        }
+    }
+    federation::build_entity_configuration(
+        &signing,
+        &app.issuer(state),
+        &public,
+        &federation.authority_hints,
+        metadata,
+        &federation.trust_marks,
+        federation.entity_configuration_lifetime,
+    )
+    .map_err(|_| ApiError::Unavailable)
 }
 
 /// The same group predicate drives launch listings and actual authorization.
@@ -1004,6 +1549,7 @@ pub(crate) async fn assert_entry(
                 "device_flow",
                 "legacy_crypto",
                 "refresh_expiry",
+                "federation",
             ]
             .contains(&key.as_str())
             {
@@ -1055,6 +1601,12 @@ pub(crate) async fn assert_entry(
             vec![id.into(), json!(config).into()],
         )
         .await?;
+        sql::exec(
+            tx,
+            "DELETE FROM oauth_federation_client WHERE oauth_client_id=$1",
+            vec![id.into()],
+        )
+        .await?;
     } else {
         let secret = if config.public {
             None
@@ -1100,4 +1652,55 @@ async fn resolve_asserted_groups(
     }
     *value = Value::Object(mapping);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn public_jwk() -> Value {
+        let mut key = grindvakt::jose_rs::jwk::generate_ec("P-256").unwrap();
+        key.d = None;
+        json!(key)
+    }
+
+    #[test]
+    fn federation_defaults_to_explicit_registration() {
+        let config: FederationConfig = serde_json::from_value(json!({})).unwrap();
+        assert!(!config.automatic_registration);
+        assert!(config.trust_anchors.is_empty());
+        assert_eq!(config.entity_configuration_lifetime, 86400);
+        assert_eq!(config.rp_cache_ttl, 3600);
+        assert_eq!(config.request_object_max_age, 300);
+        validate_federation(&config).unwrap();
+    }
+
+    #[test]
+    fn automatic_registration_requires_a_valid_pinned_anchor() {
+        let missing: FederationConfig =
+            serde_json::from_value(json!({"automatic_registration":true})).unwrap();
+        assert!(validate_federation(&missing).is_err());
+
+        let valid: FederationConfig = serde_json::from_value(json!({
+            "automatic_registration": true,
+            "authority_hints": ["https://ta.example"],
+            "trust_anchors": [{"entity_id":"https://ta.example","keys":[public_jwk()]}]
+        }))
+        .unwrap();
+        validate_federation(&valid).unwrap();
+    }
+
+    #[test]
+    fn federation_configuration_rejects_unsafe_urls_and_unbounded_ttls() {
+        for value in [
+            json!({"organization_uri":"http://example.test"}),
+            json!({"authority_hints":["https://user@example.test"]}),
+            json!({"entity_configuration_lifetime":59}),
+            json!({"rp_cache_ttl":86401}),
+            json!({"request_object_max_age":3601}),
+        ] {
+            let config: FederationConfig = serde_json::from_value(value).unwrap();
+            assert!(validate_federation(&config).is_err());
+        }
+    }
 }

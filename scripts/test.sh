@@ -21,7 +21,7 @@ cleanup() {
     trap - EXIT INT TERM
     if [ "$result" -ne 0 ]; then docker compose logs --tail=80 app migrate db; fi
     docker compose --profile test down --remove-orphans
-    docker volume rm dgp-test_postgres dgp-test_secrets >/dev/null 2>&1 || true
+    docker volume rm dgp-test_postgres dgp-test_secrets dgp-test_valkey >/dev/null 2>&1 || true
     rm -rf "$DGP_ENTRY_MIGRATIONS"
     exit "$result"
 }
@@ -45,6 +45,21 @@ docker logs "$(docker compose ps -q app)" > "$DGP_ENTRY_MIGRATIONS/auth-audit.js
 docker compose --profile test run --rm -e DGP_TEST_MONITORING_LOGS=1 tests
 docker compose stop telemetry
 docker compose --profile test run --rm -e DGP_TEST_TELEMETRY_OUTAGE=1 tests
+# A failed replay-store write must not consume the durable authorization code.
+docker compose --profile test run --rm -e DGP_TEST_VALKEY_OUTAGE=prepare tests
+docker compose stop valkey
+docker compose --profile test run --rm --no-deps -e DGP_TEST_VALKEY_OUTAGE=outage tests
+docker compose start valkey
+docker compose up -d --wait valkey app
+docker compose --profile test run --rm -e DGP_TEST_VALKEY_OUTAGE=recover tests
+# An acknowledged replay marker must survive an unclean process restart.
+[ "$(docker compose exec -T valkey valkey-cli --raw CONFIG GET appendfsync | tail -n 1)" = always ]
+[ "$(docker compose exec -T valkey valkey-cli SET dgp:test:durability 1 NX EX 120)" = OK ]
+docker compose kill -s KILL valkey
+docker compose start valkey
+docker compose up -d --wait valkey app
+[ "$(docker compose exec -T valkey valkey-cli GET dgp:test:durability)" = 1 ]
+docker compose exec -T valkey valkey-cli DEL dgp:test:durability >/dev/null
 # Exercise the packaged offline diagnostic against the same isolated database.
 docker compose run --rm migrate database verify
 docker compose run --rm migrate domain upgrade-check

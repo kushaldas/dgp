@@ -24,6 +24,8 @@ pub struct AppState {
     pub token: BootstrapToken,
     /// Domain-separated keys for encrypted credentials and signed session tokens.
     pub secrets: crate::security::Secrets,
+    /// Shared, TTL-bounded OAuth and federation replay markers.
+    pub replay: std::sync::Arc<crate::replay::ReplayStore>,
     /// Exact HTTPS origin for WebAuthn and browser write requests.
     pub origin: String,
     /// Optional local stylesheet, read only from operator-controlled configuration.
@@ -192,9 +194,13 @@ fn configure_routes(routes: &mut web::ServiceConfig) {
         );
 }
 
-/// Public readiness checks the actual database path, unlike runtime `/health`.
+/// Public readiness checks both authoritative storage dependencies.
 async fn status(state: web::Data<AppState>) -> HttpResponse {
-    let ready = state.db.execute_unprepared("SELECT 1").await.is_ok();
+    let (database, replay) = tokio::join!(
+        state.db.execute_unprepared("SELECT 1"),
+        state.replay.ready()
+    );
+    let ready = database.is_ok() && replay;
     let mut response = if ready {
         HttpResponse::Ok()
     } else {

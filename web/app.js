@@ -219,7 +219,7 @@ async function processOAuth(result) {
   if (result.login_required) { oauthFlow=result.flow; $('login-submit').disabled=false; show('signin'); inform('Sign in to continue to the application.'); return; }
   if (result.consent_required) {
     oauthFlow=null; consentFlow=result.flow; show('oauth-consent');
-    $('oauth-application').textContent=result.application; $('oauth-scopes').replaceChildren(...result.scopes.map(scope => { const item=document.createElement('li'); item.textContent=scope; return item; }));
+    $('oauth-application').textContent=result.application; $('oauth-client-id').textContent=result.client_id; $('oauth-scopes').replaceChildren(...result.scopes.map(scope => { const item=document.createElement('li'); item.textContent=scope; return item; }));
   }
 }
 $('oauth-approve').onclick=action(async()=>processOAuth(await oauthRequest('/consent',{flow:consentFlow,approve:true})));

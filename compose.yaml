@@ -12,6 +12,7 @@ x-application: &application
     DGP_DB_HOST: db
     DGP_DB_PASSWORD_FILE: /run/dgp/db-password
     DGP_DB_CA_FILE: /run/dgp/ca.crt
+    DGP_VALKEY_URL: ${DGP_VALKEY_URL:-redis://valkey/}
     DGP_BOOTSTRAP_TOKEN_FILE: /run/dgp/bootstrap-token
     DGP_STATE_KEY_FILE: /run/dgp/state-key
     DGP_OTEL_EXPORTER_OTLP_ENDPOINT: ${DGP_OTEL_EXPORTER_OTLP_ENDPOINT:-}
@@ -72,6 +73,25 @@ services:
       timeout: 3s
       retries: 30
 
+  valkey:
+    image: valkey/valkey:9.2.1-alpine
+    # Start as the image's unprivileged account so the entrypoint does not need
+    # SETUID or SETGID after all Linux capabilities have been removed.
+    user: "999:1000"
+    # Replay writes must survive an unclean restart before they are acknowledged.
+    command: [valkey-server, --appendonly, "yes", --appendfsync, always, --save, ""]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - valkey:/data
+    healthcheck:
+      test: [CMD, valkey-cli, ping]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
   migrate:
     <<: *application
     command: [migrate]
@@ -90,6 +110,8 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+      valkey:
+        condition: service_healthy
     healthcheck:
       test: [CMD, curl, --fail, --silent, --cacert, /run/dgp/ca.crt, https://localhost:8443/status]
       interval: 2s
@@ -202,6 +224,7 @@ services:
 volumes:
   secrets:
   postgres:
+  valkey:
   cargo:
     name: dgp-cargo
   target:

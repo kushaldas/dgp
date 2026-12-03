@@ -19,6 +19,8 @@ pub mod branding;
 pub mod credentials;
 pub mod login;
 pub mod maintenance;
+/// Shared, expiring replay markers backed by Valkey.
+pub mod replay;
 pub mod schema;
 pub mod security;
 pub mod services;

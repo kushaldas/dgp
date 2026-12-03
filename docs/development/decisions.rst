@@ -57,6 +57,7 @@ Decisions
 * :download:`0040: Native FreeBSD host adapter <../adr/0040-native-freebsd-host-adapter.md>`
 * :download:`0041: Browser workflows and reproducible presentation checks <../adr/0041-browser-acceptance.rst>`
 * :download:`0042: System Python clients and distribution packages <../adr/0042-system-python-client-packages.rst>`
+* :download:`0043: OpenID Federation OP and shared replay arbitration <../adr/0043-federation-op-and-replay.md>`
 
 .. toctree::
    :hidden:

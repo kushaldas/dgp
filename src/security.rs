@@ -19,6 +19,7 @@ pub struct Secrets {
     encryption: aead::LessSafeKey,
     signing: hmac::Key,
     names: hmac::Key,
+    pairwise: hmac::Key,
 }
 
 impl Secrets {
@@ -35,12 +36,27 @@ impl Secrets {
             encryption: aead::LessSafeKey::new(key),
             signing: hmac::Key::new(hmac::HMAC_SHA256, &derive(b"dgp:sessions:v1")),
             names: hmac::Key::new(hmac::HMAC_SHA256, &derive(b"dgp:name-memorial:v1")),
+            pairwise: hmac::Key::new(hmac::HMAC_SHA256, &derive(b"dgp:oidc-pairwise:v1")),
         })
     }
 
     /// Keyed name digest prevents offline dictionary recovery of memorial records.
     pub fn name_hash(&self, name: &str) -> String {
         URL_SAFE_NO_PAD.encode(hmac::sign(&self.names, name.as_bytes()).as_ref())
+    }
+
+    /// Derive an opaque subject bound to one OP issuer, RP sector, and person.
+    ///
+    /// Length-prefixing prevents different component boundaries from producing
+    /// the same HMAC input. The domain-specific key keeps these identifiers
+    /// independent from memorial names, sessions, and encrypted credentials.
+    pub fn pairwise_subject(&self, issuer: &str, sector: &str, person: &str) -> String {
+        let mut input = Vec::new();
+        for value in [issuer, sector, person] {
+            input.extend_from_slice(&(value.len() as u64).to_be_bytes());
+            input.extend_from_slice(value.as_bytes());
+        }
+        URL_SAFE_NO_PAD.encode(hmac::sign(&self.pairwise, &input).as_ref())
     }
 
     /// Encrypt JSON with a new nonce and an explicit purpose binding.
@@ -202,4 +218,31 @@ fn password_hasher() -> Result<argon2::Argon2<'static>, ApiError> {
         argon2::Version::V0x13,
         params,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pairwise_subject_is_stable_and_separates_every_component() {
+        let secrets = Secrets::new(&[7; 32]).unwrap();
+        let subject = secrets.pairwise_subject("https://op.example", "rp.example", "person-1");
+        assert_eq!(
+            subject,
+            secrets.pairwise_subject("https://op.example", "rp.example", "person-1")
+        );
+        assert_ne!(
+            subject,
+            secrets.pairwise_subject("https://other-op.example", "rp.example", "person-1")
+        );
+        assert_ne!(
+            subject,
+            secrets.pairwise_subject("https://op.example", "other-rp.example", "person-1")
+        );
+        assert_ne!(
+            subject,
+            secrets.pairwise_subject("https://op.example", "rp.example", "person-2")
+        );
+    }
 }

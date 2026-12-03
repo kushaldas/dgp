@@ -763,8 +763,9 @@ POSIX enrollment continue through their dedicated administration APIs.
 
 ## Monitoring
 
-`GET /status` returns the JSON boolean `true` with HTTP 200 when PostgreSQL is
-available, or `false` with HTTP 503 otherwise. It is public and does not cache.
+`GET /status` returns the JSON boolean `true` with HTTP 200 when PostgreSQL and
+the Valkey replay store are available, or `false` with HTTP 503 otherwise. It is
+public and does not cache.
 DGP writes operational diagnostics to stderr and authentication-denial JSON to
 stdout. Denial fields are `event: authentication_denied`, UTC `timestamp`,
 `protocol` (`HTTPS` or `LDAPS`), socket `source`, `account_uuid`, and current `spn`.

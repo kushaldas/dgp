@@ -2,7 +2,7 @@
 
 use dgp::{api, auth::BootstrapToken, config};
 use sea_orm::{ConnectOptions, Database};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tunnelbana_runtime::{ServerBuilder, actix_web::web, core::config::ProxyConfig};
 
 /// Create the Actix system through Tunnelbana's re-exported runtime.
@@ -44,6 +44,10 @@ async fn run() -> anyhow::Result<()> {
     }
     config::require_current_schema(&db).await?;
     dgp::maintenance::verify_origin(&db, &origin).await?;
+    let replay = Arc::new(dgp::replay::ReplayStore::new(
+        &std::env::var("DGP_VALKEY_URL").unwrap_or_else(|_| "redis://valkey/".into()),
+    )?);
+    replay.require_ready().await?;
     let webauthn = webauthn_rs::WebauthnBuilder::new(
         origin_url
             .host_str()
@@ -66,6 +70,7 @@ async fn run() -> anyhow::Result<()> {
         db,
         token,
         secrets,
+        replay,
         origin,
         override_css,
         webauthn,
