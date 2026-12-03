@@ -475,6 +475,33 @@ struct KeyMaterial {
     jwk: Value,
     secret: String,
 }
+
+/// Return the only signing algorithm that newly issued tokens may use.
+fn signing_algorithm(config: &Config) -> &'static str {
+    if config.legacy_crypto {
+        "RS256"
+    } else {
+        "ES256"
+    }
+}
+
+/// Cancel future rotations that would violate an updated signing configuration.
+async fn cancel_incompatible_scheduled_keys<C: ConnectionTrait>(
+    db: &C,
+    app: &Application,
+) -> Result<(), ApiError> {
+    sql::exec(
+        db,
+        "DELETE FROM oauth_key WHERE client_id=$1 AND activate_at>now() AND public_jwk->>'alg'<>$2",
+        vec![
+            app.id.into(),
+            signing_algorithm(&app.config).to_owned().into(),
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
 async fn new_key<C: ConnectionTrait>(
     db: &C,
     state: &AppState,
@@ -494,7 +521,7 @@ async fn new_key<C: ConnectionTrait>(
     .map_err(|_| ApiError::Unavailable)?;
     let id = Uuid::new_v4();
     jwk.kid = Some(format!("{id}:sig"));
-    jwk.alg = Some(if legacy { "RS256" } else { "ES256" }.into());
+    jwk.alg = Some(signing_algorithm(&app.config).into());
     let key = grindvakt::signing_key_from_jwk_json(
         &serde_json::to_string(&jwk).map_err(|_| ApiError::Unavailable)?,
         None,
@@ -681,6 +708,7 @@ async fn update(
     .await?;
     let updated = application(&tx, &state, &name).await?;
     if app.config.legacy_crypto != updated.config.legacy_crypto {
+        cancel_incompatible_scheduled_keys(&tx, &updated).await?;
         new_key(&tx, &state, &updated, Utc::now()).await?;
     }
     audit(&tx, &actor, app.id, "update", updated.revision).await?;
@@ -867,14 +895,9 @@ fn validate_federation_response_policy(
 
 /// Check raw signing requirements that Grindvakt's ResponsePolicy does not retain.
 fn validate_federation_signing_policy(metadata: &Value, app: &Application) -> Result<(), ApiError> {
-    let signing_algorithm = if app.config.legacy_crypto {
-        "RS256"
-    } else {
-        "ES256"
-    };
     if metadata
         .get("id_token_signed_response_alg")
-        .is_some_and(|value| value.as_str() != Some(signing_algorithm))
+        .is_some_and(|value| value.as_str() != Some(signing_algorithm(&app.config)))
     {
         return Err(ApiError::Invalid("unsupported ID token signing algorithm"));
     }
@@ -1657,6 +1680,7 @@ pub(crate) async fn assert_entry(
             .as_ref()
             .is_some_and(|old| old["legacy_crypto"] != config.legacy_crypto)
     {
+        cancel_incompatible_scheduled_keys(tx, &app).await?;
         new_key(tx, state, &app, Utc::now()).await?;
     }
     sql::exec(tx,"INSERT INTO directory_audit(id,entry_id,actor,action,revision) VALUES($1,$2,'declarative','oauth.assert',$3)",vec![Uuid::new_v4().into(),id.into(),app.revision.into()]).await?;

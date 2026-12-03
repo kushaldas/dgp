@@ -185,7 +185,9 @@ Rotate confidential secrets with ``reset-basic-secret``. Use
 ``rotate-cryptographic-keys CLIENT [ACTIVATION_TIME]`` to prepare keys and
 ``revoke-cryptographic-key CLIENT KEY_ID`` to revoke a signing/encryption key.
 The identifiers distinguish ``UUID:sig`` and ``UUID:enc``. Plan consumer JWKS
-refresh and active-token expectations before retiring keys.
+refresh and active-token expectations before retiring keys. Changing
+``legacy_crypto`` cancels scheduled rotations that use the previous signing
+algorithm, so they cannot later become primary.
 
 Service token exchange
 ----------------------

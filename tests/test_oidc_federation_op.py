@@ -5,6 +5,7 @@ import json
 import ssl
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -439,6 +440,41 @@ def test_federation_id_token_signing_policy(api, anonymous, authority, db, legac
     else:
         assert response.json() == {"error": "invalid_grant"}
         assert cached is None
+
+
+def test_crypto_change_cancels_incompatible_scheduled_key(api, anonymous, authority, db):
+    """A pre-existing rotation cannot outlive a signing-algorithm change."""
+    app = create_op(api, create_group(api), {
+        "automatic_registration": True,
+        "trust_anchors": [{"entity_id": ANCHOR, "keys": [public_jwk(authority.anchor_key, "anchor-key")]}],
+        "ca_pem": Path("/run/dgp/ca.crt").read_text(),
+    })
+    scheduled = api.post(f"/api/v1/system/oauth2/{app['name']}/keys", data={
+        "activate_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+    })
+    assert scheduled.status == 200, scheduled.text()
+    stale = next(key for key in scheduled.json()["keys"]
+                 if key["algorithm"] == "ES256" and key["status"] == "scheduled")
+
+    changed = api.put(f"/api/v1/system/oauth2/{app['name']}", data={
+        "revision": app["revision"],
+        "config": {**app["config"], "legacy_crypto": True},
+    })
+    assert changed.status == 200, changed.text()
+    assert stale["id"] not in {key["id"] for key in changed.json()["keys"]}
+    assert not db.execute(
+        "SELECT EXISTS(SELECT 1 FROM oauth_key WHERE client_id=%s AND activate_at>now() "
+        "AND public_jwk->>'alg'<>'RS256')", (app["uuid"],),
+    ).fetchone()[0]
+
+    authority.response_policy = {"id_token_signed_response_alg": "RS256"}
+    response = anonymous.get("/oauth2/authorise", params={"op": app["name"], "client_id": RP})
+    assert response.status == 400, response.text()
+    assert "signed request object required" in response.text()
+    cached = db.execute(
+        "SELECT client FROM oauth_federation_client WHERE oauth_client_id=%s", (app["uuid"],),
+    ).fetchone()[0]
+    assert cached["id_token_signed_response_alg"] == "RS256"
 
 
 @pytest.mark.parametrize("algorithm", ["ES256", "RS256", "none", "", None, 256])
