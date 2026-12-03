@@ -2,11 +2,8 @@
 FROM rust:1-trixie AS tools
 RUN rustup component add rustfmt clippy
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3.13-dev openssl ca-certificates curl clang mold \
+    python3.13-dev openssl ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
-# Match the repository's compiler wrapper without depending on a host install.
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    cargo install sccache --version 0.20.1 --locked --no-default-features
 ENV PYO3_PYTHON=/usr/bin/python3.13
 WORKDIR /workspace/dgp
 
@@ -15,7 +12,6 @@ FROM tools AS build
 COPY --from=tunnelbana . /workspace/tunnelbana
 # Only compile inputs invalidate the Rust layer; Python test/source fixtures do not.
 COPY Cargo.toml Cargo.lock ./
-COPY .cargo/ ./.cargo/
 COPY src/ ./src/
 COPY migrations/ ./migrations/
 COPY docs/openapi.json docs/tunnelbana-source.sha256 ./docs/
@@ -26,7 +22,6 @@ RUN sha256sum --quiet -c docs/tunnelbana-source.sha256
 # the current checkout; registry dependencies remain cached.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/workspace/dgp/target,sharing=locked \
-    --mount=type=cache,target=/workspace/dgp/.build-cache/sccache,sharing=locked \
     find src ../tunnelbana/crates ../tunnelbana/vendor -type f -name '*.rs' -exec touch {} + \
     && cargo build --locked --release && cp target/release/dgp target/release/dgp-oidc-test /usr/local/bin/
 
