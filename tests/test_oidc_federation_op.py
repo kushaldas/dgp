@@ -5,6 +5,7 @@ import json
 import ssl
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -206,6 +207,7 @@ def test_automatic_registration_request_object_cache_and_private_key_jwt(
         "ca_pem": Path("/run/dgp/ca.crt").read_text(), "rp_cache_ttl": 600,
     }, public=public)
     authority.grants = grants
+    authority.response_policy = {"id_token_signed_response_alg": "ES256", "request_object_signing_alg": "ES256"}
     discovery = anonymous.get(f"/oauth2/openid/{app['name']}/.well-known/openid-configuration").json()
     statement = anonymous.get(f"/oauth2/openid/{app['name']}/.well-known/openid-federation").text()
     entity_metadata = json.loads(unb64(statement.split('.')[1]))["metadata"]["openid_provider"]
@@ -264,6 +266,7 @@ def test_automatic_registration_request_object_cache_and_private_key_jwt(
     assert bool(tokens.json().get("refresh_token")) == bool(grants and "refresh_token" in grants)
     id_token = tokens.json()["id_token"]
     id_header = json.loads(unb64(id_token.split(".")[0]))
+    assert id_header["alg"] == "ES256"
     op_keys = anonymous.get(f"/oauth2/openid/{app['name']}/public_key.jwk").json()["keys"]
     op_key = next(value for value in op_keys if value["kid"] == id_header["kid"])
     op_public = ec.EllipticCurvePublicNumbers(
@@ -281,16 +284,23 @@ def test_automatic_registration_request_object_cache_and_private_key_jwt(
         "SELECT client FROM oauth_federation_client WHERE oauth_client_id=%s AND entity_id=%s",
         (app["uuid"], RP),
     ).fetchone()[0]
+    assert cached_client["id_token_signed_response_alg"] == "ES256"
+    assert cached_client["response_policy"]["request_object_signing_alg"] == "ES256"
     assert cached_client["grant_types"] == (["authorization_code", "refresh_token"] if grants and "refresh_token" in grants else ["authorization_code"])
 
     userinfo_url = f"/oauth2/openid/{app['name']}/userinfo"
     headers = {"Authorization": "Bearer " + tokens.json()["access_token"]}
     assert anonymous.get(userinfo_url, headers=headers).status == 200
-    unsafe = {**cached_client, "response_policy": {"userinfo_encrypted_response_enc": "A256GCM"}}
-    db.execute("UPDATE oauth_federation_client SET client=%s WHERE oauth_client_id=%s AND entity_id=%s", (json.dumps(unsafe), app["uuid"], RP))
-    rejected = anonymous.get("/oauth2/authorise", params={"op": app["name"], "client_id": RP})
-    assert rejected.status == 400 and rejected.json()["error"] == "invalid_grant"
-    assert anonymous.get(userinfo_url, headers=headers).status == 400
+    for policy in [
+        {"response_policy": {"userinfo_encrypted_response_enc": "A256GCM"}},
+        {"id_token_signed_response_alg": "RS256"},
+        {"userinfo_signed_response_alg": "ES256"},
+    ]:
+        unsafe = {**cached_client, **policy}
+        db.execute("UPDATE oauth_federation_client SET client=%s WHERE oauth_client_id=%s AND entity_id=%s", (json.dumps(unsafe), app["uuid"], RP))
+        rejected = anonymous.get("/oauth2/authorise", params={"op": app["name"], "client_id": RP})
+        assert rejected.status == 400 and rejected.json()["error"] == "invalid_grant"
+        assert anonymous.get(userinfo_url, headers=headers).status == 400
     db.execute("UPDATE oauth_federation_client SET client=%s WHERE oauth_client_id=%s AND entity_id=%s", (json.dumps(cached_client), app["uuid"], RP))
     # UserInfo fails closed when the signed registration is no longer current.
     expiry = db.execute("SELECT expires_at FROM oauth_federation_client WHERE oauth_client_id=%s AND entity_id=%s", (app["uuid"], RP)).fetchone()[0]
@@ -401,3 +411,149 @@ def test_request_object_replay_marker_covers_expiry_leeway(api, anonymous, autho
     rejected = anonymous.get("/oauth2/authorise", params=parameters)
     assert rejected.status == 400, rejected.text()
     assert "request object was already used" in rejected.text()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("algorithm", ["ES256", "RS256", "PS256", "none", "unknown", None, 256])
+def test_federation_id_token_signing_policy(api, anonymous, authority, db, legacy, algorithm):
+    """Only cache an explicit ID-token policy matching this OP's signing key."""
+    app = create_op(api, create_group(api), {
+        "automatic_registration": True,
+        "trust_anchors": [{"entity_id": ANCHOR, "keys": [public_jwk(authority.anchor_key, "anchor-key")]}],
+        "ca_pem": Path("/run/dgp/ca.crt").read_text(),
+    })
+    if legacy:
+        config = {**app["config"], "legacy_crypto": True}
+        updated = api.put("/api/v1/system/oauth2/" + app["name"], data={
+            "revision": app["revision"], "config": config,
+        })
+        assert updated.status == 200, updated.text()
+    authority.response_policy = {"id_token_signed_response_alg": algorithm}
+    response = anonymous.get("/oauth2/authorise", params={"op": app["name"], "client_id": RP})
+    assert response.status == 400, response.text()
+    expected = "RS256" if legacy else "ES256"
+    cached = db.execute("SELECT client FROM oauth_federation_client WHERE oauth_client_id=%s", (app["uuid"],)).fetchone()
+    if algorithm == expected:
+        # Resolution succeeds, then the missing signed request is rejected.
+        assert "signed request object required" in response.text()
+        assert cached[0]["id_token_signed_response_alg"] == expected
+    else:
+        assert response.json() == {"error": "invalid_grant"}
+        assert cached is None
+
+
+def test_crypto_change_cancels_incompatible_scheduled_key(api, anonymous, authority, db):
+    """A pre-existing rotation cannot outlive a signing-algorithm change."""
+    app = create_op(api, create_group(api), {
+        "automatic_registration": True,
+        "trust_anchors": [{"entity_id": ANCHOR, "keys": [public_jwk(authority.anchor_key, "anchor-key")]}],
+        "ca_pem": Path("/run/dgp/ca.crt").read_text(),
+    })
+    scheduled = api.post(f"/api/v1/system/oauth2/{app['name']}/keys", data={
+        "activate_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+    })
+    assert scheduled.status == 200, scheduled.text()
+    stale = next(key for key in scheduled.json()["keys"]
+                 if key["algorithm"] == "ES256" and key["status"] == "scheduled")
+
+    changed = api.put(f"/api/v1/system/oauth2/{app['name']}", data={
+        "revision": app["revision"],
+        "config": {**app["config"], "legacy_crypto": True},
+    })
+    assert changed.status == 200, changed.text()
+    assert stale["id"] not in {key["id"] for key in changed.json()["keys"]}
+    assert not db.execute(
+        "SELECT EXISTS(SELECT 1 FROM oauth_key WHERE client_id=%s AND activate_at>now() "
+        "AND public_jwk->>'alg'<>'RS256')", (app["uuid"],),
+    ).fetchone()[0]
+
+    authority.response_policy = {"id_token_signed_response_alg": "RS256"}
+    response = anonymous.get("/oauth2/authorise", params={"op": app["name"], "client_id": RP})
+    assert response.status == 400, response.text()
+    assert "signed request object required" in response.text()
+    cached = db.execute(
+        "SELECT client FROM oauth_federation_client WHERE oauth_client_id=%s", (app["uuid"],),
+    ).fetchone()[0]
+    assert cached["id_token_signed_response_alg"] == "RS256"
+
+
+def test_provider_rejects_activated_incompatible_key(api, anonymous, authority, db):
+    """An activated pre-upgrade rotation cannot violate current crypto policy."""
+    app = create_op(api, create_group(api), {
+        "automatic_registration": True,
+        "trust_anchors": [{"entity_id": ANCHOR, "keys": [public_jwk(authority.anchor_key, "anchor-key")]}],
+        "ca_pem": Path("/run/dgp/ca.crt").read_text(),
+    })
+    scheduled = api.post(f"/api/v1/system/oauth2/{app['name']}/keys", data={
+        "activate_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+    })
+    assert scheduled.status == 200, scheduled.text()
+    stale = next(key for key in scheduled.json()["keys"]
+                 if key["algorithm"] == "ES256" and key["status"] == "scheduled")
+
+    # Reproduce an upgrade from a version that changed policy without cancelling
+    # its existing schedule, then let that stale rotation become primary.
+    db.execute(
+        "UPDATE oauth_client SET config=jsonb_set(config,'{legacy_crypto}','true') WHERE id=%s",
+        (app["uuid"],),
+    )
+    db.execute(
+        "UPDATE oauth_key SET activate_at=clock_timestamp() WHERE id=%s",
+        (stale["id"].removesuffix(":sig"),),
+    )
+    authority.response_policy = {"id_token_signed_response_alg": "RS256"}
+
+    response = anonymous.get("/oauth2/authorise", params={"op": app["name"], "client_id": RP})
+    assert response.status == 503, response.text()
+    assert response.json() == {"error": "temporarily_unavailable"}
+
+
+@pytest.mark.parametrize("algorithm", ["ES256", "RS256", "none", "", None, 256])
+def test_federation_rejects_signed_userinfo(api, anonymous, authority, db, algorithm):
+    app = create_op(api, create_group(api), {
+        "automatic_registration": True,
+        "trust_anchors": [{"entity_id": ANCHOR, "keys": [public_jwk(authority.anchor_key, "anchor-key")]}],
+        "ca_pem": Path("/run/dgp/ca.crt").read_text(),
+    })
+    authority.response_policy = {"userinfo_signed_response_alg": algorithm}
+    rejected = anonymous.get("/oauth2/authorise", params={"op": app["name"], "client_id": RP})
+    assert rejected.status == 400, rejected.text()
+    assert rejected.json() == {"error": "invalid_grant"}
+    assert db.execute("SELECT count(*) FROM oauth_federation_client WHERE oauth_client_id=%s", (app["uuid"],)).fetchone()[0] == 0
+
+
+def test_signing_policy_migration_discards_lossy_snapshots(db):
+    """Upgrades discard lossy RP snapshots and incompatible future rotations."""
+    with db.transaction(force_rollback=True):
+        schema = "policy_upgrade_" + uuid4().hex
+        db.execute(psycopg.sql.SQL("CREATE SCHEMA {}").format(psycopg.sql.Identifier(schema)))
+        db.execute(psycopg.sql.SQL("SET LOCAL search_path TO {}").format(psycopg.sql.Identifier(schema)))
+        for migration in ["0001_initial.sql", "0002_federation_consent.sql"]:
+            db.execute(Path("/tests/migrations", migration).read_text())
+        client_id = uuid4()
+        db.execute(
+            "INSERT INTO oauth_client(id,name,config) "
+            "VALUES (%s,'legacy_rp','{\"legacy_crypto\":true}')",
+            (client_id,),
+        )
+        db.execute("INSERT INTO oauth_federation_client VALUES (%s,%s,'{}',1,now()+interval '1 hour')", (client_id, RP))
+        future_es256, future_rs256, active_es256 = uuid4(), uuid4(), uuid4()
+        for key_id, algorithm, activation in [
+            (future_es256, "ES256", "now()+interval '1 hour'"),
+            (future_rs256, "RS256", "now()+interval '1 hour'"),
+            (active_es256, "ES256", "now()-interval '1 hour'"),
+        ]:
+            db.execute(
+                f"INSERT INTO oauth_key(id,client_id,material,public_jwk,activate_at) "
+                f"VALUES (%s,%s,'sealed',jsonb_build_object('alg',%s::text),{activation})",
+                (key_id, client_id, algorithm),
+            )
+        db.execute(Path("/tests/migrations/0003_federation_signing_policy.sql").read_text())
+        assert db.execute("SELECT count(*) FROM oauth_federation_client").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM oauth_client WHERE id=%s", (client_id,)).fetchone()[0] == 1
+        remaining = {
+            row[0] for row in db.execute(
+                "SELECT id FROM oauth_key WHERE client_id=%s", (client_id,),
+            ).fetchall()
+        }
+        assert remaining == {future_rs256, active_es256}

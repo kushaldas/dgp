@@ -119,6 +119,7 @@ fn entity_configuration_lifetime() -> u64 {
 fn federation_cache_ttl() -> u64 {
     3600
 }
+const REQUEST_OBJECT_MAX_AGE_LIMIT: u64 = 3600;
 fn request_object_max_age() -> u64 {
     300
 }
@@ -425,7 +426,7 @@ fn validate_federation(config: &FederationConfig) -> Result<(), ApiError> {
             .any(|value| !valid_entity(value))
         || !(60..=604800).contains(&config.entity_configuration_lifetime)
         || !(60..=86400).contains(&config.rp_cache_ttl)
-        || !(30..=3600).contains(&config.request_object_max_age)
+        || !(30..=REQUEST_OBJECT_MAX_AGE_LIMIT).contains(&config.request_object_max_age)
         || config.trust_marks.len() > 32
         || config.ca_pem.as_ref().is_some_and(|pem| pem.len() > 65536)
         || config.organization_name.as_ref().is_some_and(|value| {
@@ -475,6 +476,48 @@ struct KeyMaterial {
     jwk: Value,
     secret: String,
 }
+
+/// Return the only signing algorithm that newly issued tokens may use.
+fn signing_algorithm(config: &Config) -> &'static str {
+    if config.legacy_crypto {
+        "RS256"
+    } else {
+        "ES256"
+    }
+}
+
+/// Refuse a selected signer whose stored representations disagree with policy.
+fn validate_signing_material(
+    config: &Config,
+    public_jwk: &Value,
+    material: &KeyMaterial,
+) -> Result<(), ApiError> {
+    let expected = signing_algorithm(config);
+    if public_jwk.get("alg").and_then(Value::as_str) != Some(expected)
+        || material.jwk.get("alg").and_then(Value::as_str) != Some(expected)
+    {
+        return Err(ApiError::Unavailable);
+    }
+    Ok(())
+}
+
+/// Cancel future rotations that would violate an updated signing configuration.
+async fn cancel_incompatible_scheduled_keys<C: ConnectionTrait>(
+    db: &C,
+    app: &Application,
+) -> Result<(), ApiError> {
+    sql::exec(
+        db,
+        "DELETE FROM oauth_key WHERE client_id=$1 AND activate_at>now() AND public_jwk->>'alg'<>$2",
+        vec![
+            app.id.into(),
+            signing_algorithm(&app.config).to_owned().into(),
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
 async fn new_key<C: ConnectionTrait>(
     db: &C,
     state: &AppState,
@@ -494,7 +537,7 @@ async fn new_key<C: ConnectionTrait>(
     .map_err(|_| ApiError::Unavailable)?;
     let id = Uuid::new_v4();
     jwk.kid = Some(format!("{id}:sig"));
-    jwk.alg = Some(if legacy { "RS256" } else { "ES256" }.into());
+    jwk.alg = Some(signing_algorithm(&app.config).into());
     let key = grindvakt::signing_key_from_jwk_json(
         &serde_json::to_string(&jwk).map_err(|_| ApiError::Unavailable)?,
         None,
@@ -681,6 +724,7 @@ async fn update(
     .await?;
     let updated = application(&tx, &state, &name).await?;
     if app.config.legacy_crypto != updated.config.legacy_crypto {
+        cancel_incompatible_scheduled_keys(&tx, &updated).await?;
         new_key(&tx, &state, &updated, Utc::now()).await?;
     }
     audit(&tx, &actor, app.id, "update", updated.revision).await?;
@@ -865,8 +909,23 @@ fn validate_federation_response_policy(
     Ok(())
 }
 
-/// Revalidate snapshots written by earlier application versions before use.
-fn decode_federation_client(value: Value) -> Result<Client, ApiError> {
+/// Check raw signing requirements that Grindvakt's ResponsePolicy does not retain.
+fn validate_federation_signing_policy(metadata: &Value, app: &Application) -> Result<(), ApiError> {
+    if metadata
+        .get("id_token_signed_response_alg")
+        .is_some_and(|value| value.as_str() != Some(signing_algorithm(&app.config)))
+    {
+        return Err(ApiError::Invalid("unsupported ID token signing algorithm"));
+    }
+    if metadata.get("userinfo_signed_response_alg").is_some() {
+        return Err(ApiError::Invalid("signed UserInfo is not supported"));
+    }
+    Ok(())
+}
+
+/// Revalidate retained policy requirements on every cached registration read.
+fn decode_federation_client(value: Value, app: &Application) -> Result<Client, ApiError> {
+    validate_federation_signing_policy(&value, app)?;
     let client: Client = serde_json::from_value(value).map_err(|_| ApiError::Unavailable)?;
     validate_federation_response_policy(&client.response_policy)?;
     Ok(client)
@@ -892,7 +951,7 @@ async fn resolve_federation_client(
     )
     .await?
     {
-        return decode_federation_client(row.try_get("", "client")?);
+        return decode_federation_client(row.try_get("", "client")?, app);
     }
 
     let http = crate::outbound::client_with_ca_pem(config.ca_pem.as_deref().map(str::as_bytes))
@@ -963,6 +1022,7 @@ async fn resolve_federation_client(
         .cloned()
         .collect::<Vec<_>>()
         .join(" ");
+    validate_federation_signing_policy(metadata, app)?;
     let response_policy: grindvakt::client::ResponsePolicy =
         serde_json::from_value(metadata.clone())
             .map_err(|_| ApiError::Invalid("invalid relying party response policy"))?;
@@ -1033,10 +1093,16 @@ async fn resolve_federation_client(
         .filter(|expiry| *expiry > now)
         .ok_or(ApiError::Invalid("federation trust has expired"))?;
     let expiry = now.saturating_add(config.rp_cache_ttl).min(trust_expiry);
+    // Keep the supported raw requirement alongside the Client projection so
+    // cache reads can enforce it too. Migration 0003 clears older lossy records.
+    let mut snapshot = json!(client);
+    if let Some(algorithm) = metadata.get("id_token_signed_response_alg") {
+        snapshot["id_token_signed_response_alg"] = algorithm.clone();
+    }
     sql::exec(
         &state.db,
         "INSERT INTO oauth_federation_client(oauth_client_id,entity_id,client,template_revision,expires_at) VALUES($1,$2,$3,$4,to_timestamp($5)) ON CONFLICT(oauth_client_id,entity_id) DO UPDATE SET client=EXCLUDED.client,template_revision=EXCLUDED.template_revision,expires_at=EXCLUDED.expires_at",
-        vec![app.id.into(), entity_id.into(), json!(client).into(), app.revision.into(), (expiry as i64).into()],
+        vec![app.id.into(), entity_id.into(), snapshot.into(), app.revision.into(), (expiry as i64).into()],
     )
     .await?;
     Ok(client)
@@ -1055,7 +1121,7 @@ async fn cached_federation_client<C: ConnectionTrait>(
     )
     .await?
     .ok_or(ApiError::Unauthorized)?;
-    decode_federation_client(row.try_get("", "client")?)
+    decode_federation_client(row.try_get("", "client")?, app)
 }
 
 /// Client snapshots are created while holding the same graph lock as registration changes.
@@ -1144,6 +1210,11 @@ async fn provider_with_client<C: ConnectionTrait>(
     let material: KeyMaterial = state.secrets.open(
         &format!("oauth-key:{id}"),
         &current.try_get::<String>("", "material")?,
+    )?;
+    validate_signing_material(
+        &app.config,
+        &current.try_get::<Value>("", "public_jwk")?,
+        &material,
     )?;
     let signing = grindvakt::signing_key_from_jwk_json(&material.jwk.to_string(), None, None)
         .map_err(|_| ApiError::Unavailable)?;
@@ -1269,6 +1340,11 @@ async fn entity_configuration<C: ConnectionTrait>(
     let material: KeyMaterial = state.secrets.open(
         &format!("oauth-key:{id}"),
         &current.try_get::<String>("", "material")?,
+    )?;
+    validate_signing_material(
+        &app.config,
+        &current.try_get::<Value>("", "public_jwk")?,
+        &material,
     )?;
     let signing = grindvakt::signing_key_from_jwk_json(&material.jwk.to_string(), None, None)
         .map_err(|_| ApiError::Unavailable)?;
@@ -1630,6 +1706,7 @@ pub(crate) async fn assert_entry(
             .as_ref()
             .is_some_and(|old| old["legacy_crypto"] != config.legacy_crypto)
     {
+        cancel_incompatible_scheduled_keys(tx, &app).await?;
         new_key(tx, state, &app, Utc::now()).await?;
     }
     sql::exec(tx,"INSERT INTO directory_audit(id,entry_id,actor,action,revision) VALUES($1,$2,'declarative','oauth.assert',$3)",vec![Uuid::new_v4().into(),id.into(),app.revision.into()]).await?;

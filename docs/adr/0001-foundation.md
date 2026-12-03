@@ -18,7 +18,7 @@ untouched. Mirror its root-only Pythonize patch in DGP. The container's named
 build context preserves the same sibling layout. Cargo.lock pins registry
 dependencies, but **does not pin path dependency content**. Preserve the sibling
 checkout with this preview. Its exact commit is
-`4acc538ada14b289b4c29006dc3d94368baf8987`; the checked-in
+`96c2898a4e71599863d7df41f0eb07f4a202f912`; the checked-in
 `docs/tunnelbana-source.sha256` records the actual source, manifests and embedded
 assets. Builds and checks verify those hashes and fail on upstream drift.
 Integration-test files that are not compiled as dependencies are excluded.
