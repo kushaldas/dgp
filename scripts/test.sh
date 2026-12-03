@@ -52,6 +52,14 @@ docker compose --profile test run --rm --no-deps -e DGP_TEST_VALKEY_OUTAGE=outag
 docker compose start valkey
 docker compose up -d --wait valkey app
 docker compose --profile test run --rm -e DGP_TEST_VALKEY_OUTAGE=recover tests
+# An acknowledged replay marker must survive an unclean process restart.
+[ "$(docker compose exec -T valkey valkey-cli --raw CONFIG GET appendfsync | tail -n 1)" = always ]
+[ "$(docker compose exec -T valkey valkey-cli SET dgp:test:durability 1 NX EX 120)" = OK ]
+docker compose kill -s KILL valkey
+docker compose start valkey
+docker compose up -d --wait valkey app
+[ "$(docker compose exec -T valkey valkey-cli GET dgp:test:durability)" = 1 ]
+docker compose exec -T valkey valkey-cli DEL dgp:test:durability >/dev/null
 # Exercise the packaged offline diagnostic against the same isolated database.
 docker compose run --rm migrate database verify
 docker compose run --rm migrate domain upgrade-check

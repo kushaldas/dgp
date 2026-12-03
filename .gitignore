@@ -18,3 +18,5 @@ test-results/
 /client/*.egg-info/
 
 .build-cache/
+
+/.cargo/*.local.toml

@@ -78,7 +78,8 @@ services:
     # Start as the image's unprivileged account so the entrypoint does not need
     # SETUID or SETGID after all Linux capabilities have been removed.
     user: "999:1000"
-    command: [valkey-server, --appendonly, "yes", --appendfsync, everysec, --save, ""]
+    # Replay writes must survive an unclean restart before they are acknowledged.
+    command: [valkey-server, --appendonly, "yes", --appendfsync, always, --save, ""]
     read_only: true
     cap_drop: [ALL]
     security_opt:

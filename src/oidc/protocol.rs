@@ -214,6 +214,7 @@ async fn discovery(
         provider.metadata.token_endpoint = format!("{}/token", app.issuer(&state));
         // Retain the explicit registration's actual authentication method.
         if federation.automatic_registration {
+            provider.metadata.subject_types_supported = vec!["public".into(), "pairwise".into()];
             provider
                 .metadata
                 .token_endpoint_auth_methods_supported
@@ -508,7 +509,14 @@ async fn unpack_request_object(
         .ok_or_else(|| OAuthError::invalid_request("request object has no replay identifier"))?;
     let expiry = claims
         .exp
-        .map(|value| value.as_secs())
+        // NumericDate may contain fractional seconds. Retain the marker through
+        // the validator's entire acceptance window, rounding up conservatively.
+        .map(|value| {
+            value
+                .as_secs()
+                .saturating_add(validation.leeway)
+                .saturating_add(1)
+        })
         .ok_or_else(|| OAuthError::invalid_request("request object has no expiry"))?;
     let hash = security::token_hash(&format!("{}:{request_id}", client.client_id));
     let now = Utc::now().timestamp().max(0) as u64;
@@ -1289,6 +1297,10 @@ async fn userinfo(
         })?;
     if !grant.scopes.contains("openid") {
         return Err(Error::Bearer);
+    }
+    // Existing bearer tokens must not bypass a newly rejected RP policy.
+    if grant.client_id != app.name {
+        cached_federation_client(&tx, &app, &grant.client_id).await?;
     }
     let mut value = claims(
         &tx,

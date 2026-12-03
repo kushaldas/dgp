@@ -108,6 +108,9 @@ automatic registration, HTTPS redirects, authorization code, and
 are supported by the shared Grindvakt implementation. Cached registrations are
 bound to the application revision and expire at the earlier of ``rp_cache_ttl``
 or the signed trust-chain deadline. Editing the application deletes its cache.
+UserInfo encryption settings are rejected until the endpoint supports them;
+cached registrations are checked too. Federated UserInfo requires an unexpired,
+current registration.
 
 Signed request objects require the RP issuer, this OP as audience, ``iat``,
 ``exp``, and a single-use ``jti`` or nonce. Conflicting signed and outer values
@@ -121,7 +124,14 @@ Valkey also arbitrates authorization-code and refresh-token replay across all
 application replicas. Markers use protocol-derived expirations and contain only
 keyed token digests, never tokens or claims. If Valkey is unavailable, issuance
 fails closed and ``/status`` reports unavailable; durable grants remain in
-PostgreSQL and a failed replay write does not consume their artifacts.
+PostgreSQL and a failed replay write does not consume their artifacts. Configure
+Valkey with persistent AOF and ``appendfsync always`` so acknowledged markers
+survive an unclean restart. Request-object markers include clock-skew leeway
+and fractional-second rounding.
+
+Upgrading from the pre-federation schema applies migration 0002. It revokes
+existing grants, clears pending flows and consent, and requires fresh
+authorization because legacy grants lack the original RP subject binding.
 
 ``ca_pem`` may extend normal Web PKI trust for a private federation. It is public
 CA material, limited to 64 KiB, and must not contain private keys. Trust-anchor

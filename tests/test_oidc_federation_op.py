@@ -51,6 +51,7 @@ class FederationAuthority:
         self.calls = []
         self.rp = RP
         self.grants = ["authorization_code", "refresh_token"]
+        self.response_policy = {}
 
     def statements(self):
         now = int(time.time())
@@ -76,6 +77,7 @@ class FederationAuthority:
             "token_endpoint_auth_method": "private_key_jwt", "subject_type": "pairwise",
             "scope": "openid profile", "client_name": "Federated test RP", "jwks": rp_jwks,
         }}
+        metadata["openid_relying_party"].update(self.response_policy)
         if self.grants is None:
             del metadata["openid_relying_party"]["grant_types"]
         else:
@@ -182,6 +184,7 @@ def test_federation_op_defaults_to_explicit_registration(api, anonymous, person,
     assert claims["metadata"]["openid_provider"]["client_registration_types_supported"] == ["explicit"]
     discovery = anonymous.get(f"/oauth2/openid/{app['name']}/.well-known/openid-configuration").json()
     for metadata in [discovery, claims["metadata"]["openid_provider"]]:
+        assert metadata["subject_types_supported"] == ["public"]
         assert metadata["token_endpoint_auth_methods_supported"] == (["none"] if public else ["client_secret_basic"])
     response = anonymous.get("/oauth2/authorise", params={
         "op": app["name"], "client_id": RP, "redirect_uri": REDIRECT,
@@ -207,6 +210,7 @@ def test_automatic_registration_request_object_cache_and_private_key_jwt(
     statement = anonymous.get(f"/oauth2/openid/{app['name']}/.well-known/openid-federation").text()
     entity_metadata = json.loads(unb64(statement.split('.')[1]))["metadata"]["openid_provider"]
     for metadata in [discovery, entity_metadata]:
+        assert metadata["subject_types_supported"] == ["public", "pairwise"]
         assert "introspection_endpoint" not in metadata
         assert "revocation_endpoint" not in metadata
         assert metadata["token_endpoint_auth_methods_supported"] == ["none" if public else "client_secret_basic", "private_key_jwt"]
@@ -279,6 +283,22 @@ def test_automatic_registration_request_object_cache_and_private_key_jwt(
     ).fetchone()[0]
     assert cached_client["grant_types"] == (["authorization_code", "refresh_token"] if grants and "refresh_token" in grants else ["authorization_code"])
 
+    userinfo_url = f"/oauth2/openid/{app['name']}/userinfo"
+    headers = {"Authorization": "Bearer " + tokens.json()["access_token"]}
+    assert anonymous.get(userinfo_url, headers=headers).status == 200
+    unsafe = {**cached_client, "response_policy": {"userinfo_encrypted_response_enc": "A256GCM"}}
+    db.execute("UPDATE oauth_federation_client SET client=%s WHERE oauth_client_id=%s AND entity_id=%s", (json.dumps(unsafe), app["uuid"], RP))
+    rejected = anonymous.get("/oauth2/authorise", params={"op": app["name"], "client_id": RP})
+    assert rejected.status == 400 and rejected.json()["error"] == "invalid_grant"
+    assert anonymous.get(userinfo_url, headers=headers).status == 400
+    db.execute("UPDATE oauth_federation_client SET client=%s WHERE oauth_client_id=%s AND entity_id=%s", (json.dumps(cached_client), app["uuid"], RP))
+    # UserInfo fails closed when the signed registration is no longer current.
+    expiry = db.execute("SELECT expires_at FROM oauth_federation_client WHERE oauth_client_id=%s AND entity_id=%s", (app["uuid"], RP)).fetchone()[0]
+    db.execute("UPDATE oauth_federation_client SET expires_at=now()-interval '1 second' WHERE oauth_client_id=%s AND entity_id=%s", (app["uuid"], RP))
+    assert anonymous.get(userinfo_url, headers=headers).status == 400
+    db.execute("UPDATE oauth_federation_client SET expires_at=%s WHERE oauth_client_id=%s AND entity_id=%s", (expiry, app["uuid"], RP))
+    assert anonymous.get(userinfo_url, headers=headers).status == 200
+
     def authorize_rp(rp, prompt=None):
         signed = {**params, "client_id": rp}
         if prompt:
@@ -313,18 +333,71 @@ def test_automatic_registration_request_object_cache_and_private_key_jwt(
     assert db.execute("SELECT count(*) FROM oauth_federation_client WHERE oauth_client_id=%s", (app["uuid"],)).fetchone()[0] == 0
 
 
-def test_consent_migration_discards_ambiguous_approvals_and_cached_grants(db):
-    """Exercise the upgrade with legacy rows in temporary, isolated tables."""
-    with db.transaction():
-        db.execute("CREATE TEMP TABLE oauth_consent (person_id uuid, client_id uuid, scopes jsonb, PRIMARY KEY(person_id,client_id)) ON COMMIT DROP")
-        db.execute("CREATE TEMP TABLE oauth_federation_client (client jsonb) ON COMMIT DROP")
-        person_id, client_id = uuid4(), uuid4()
-        db.execute("INSERT INTO oauth_consent VALUES (%s,%s,'[\"openid\"]')", (person_id, client_id))
-        db.execute("INSERT INTO oauth_federation_client VALUES ('{}')")
+@pytest.mark.parametrize("legacy_rows", [False, True])
+def test_federation_migration_upgrades_original_schema(db, legacy_rows):
+    """Use the complete main schema, without precreating federation objects."""
+    with db.transaction(force_rollback=True):
+        schema = "upgrade_" + uuid4().hex
+        db.execute(psycopg.sql.SQL("CREATE SCHEMA {}").format(psycopg.sql.Identifier(schema)))
+        db.execute(psycopg.sql.SQL("SET LOCAL search_path TO {}").format(psycopg.sql.Identifier(schema)))
+        db.execute(Path("/tests/migrations/0001_initial.sql").read_text())
+        person_id, client_id, grant_id = uuid4(), uuid4(), uuid4()
+        db.execute("INSERT INTO person(id,name,display_name,revision,created_at,updated_at) VALUES (%s,'legacy','Legacy',1,now(),now())", (person_id,))
+        db.execute("INSERT INTO oauth_client(id,name,config) VALUES (%s,'legacy_rp','{}')", (client_id,))
+        if legacy_rows:
+            db.execute("INSERT INTO oauth_consent VALUES (%s,%s,'[\"openid\"]')", (person_id, client_id))
+            db.execute("INSERT INTO oauth_grant(id,client_id,principal_kind,principal_hash,requested_scopes,issued_scopes,expires_at) VALUES (%s,%s,'session','old-session','[]','[]',now()+interval '1 hour')", (grant_id, client_id))
+            db.execute("INSERT INTO oauth_pending(token_hash,client_id,session_hash,request,expires_at) VALUES ('old-flow',%s,'old-session','old-request',now()+interval '1 hour')", (client_id,))
         db.execute(Path("/tests/migrations/0002_federation_consent.sql").read_text())
         assert db.execute("SELECT count(*) FROM oauth_consent").fetchone()[0] == 0
         assert db.execute("SELECT count(*) FROM oauth_federation_client").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM oauth_pending").fetchone()[0] == 0
+        assert db.execute("SELECT to_regclass('oauth_token_use')").fetchone()[0] is None
+        if legacy_rows:
+            assert db.execute("SELECT rp_client_id,subject,revoked FROM oauth_grant WHERE id=%s", (grant_id,)).fetchone() == ('legacy_rp', '', True)
         for rp in [RP, RP + "-b"]:
             db.execute("INSERT INTO oauth_consent VALUES (%s,%s,'[\"openid\"]',%s)", (person_id, client_id, rp))
         with pytest.raises(psycopg.errors.UniqueViolation), db.transaction():
             db.execute("INSERT INTO oauth_consent VALUES (%s,%s,'[\"openid\"]',%s)", (person_id, client_id, RP))
+
+
+@pytest.mark.parametrize("policy", [
+    {"userinfo_encrypted_response_alg": "ECDH-ES"},
+    {"userinfo_encrypted_response_enc": "A256GCM"},
+    {"userinfo_encrypted_response_alg": "ECDH-ES", "userinfo_encrypted_response_enc": "A256GCM"},
+])
+def test_federation_rejects_userinfo_encryption(api, anonymous, authority, db, policy):
+    app = create_op(api, create_group(api), {
+        "automatic_registration": True,
+        "trust_anchors": [{"entity_id": ANCHOR, "keys": [public_jwk(authority.anchor_key, "anchor-key")]}],
+        "ca_pem": Path("/run/dgp/ca.crt").read_text(),
+    })
+    authority.response_policy = policy
+    rejected = anonymous.get("/oauth2/authorise", params={"op": app["name"], "client_id": RP})
+    assert rejected.status == 400, rejected.text()
+    assert rejected.json()["error"] == "invalid_grant"
+    assert db.execute("SELECT count(*) FROM oauth_federation_client WHERE oauth_client_id=%s", (app["uuid"],)).fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("expiry_offset", [1.5, -10.5])
+def test_request_object_replay_marker_covers_expiry_leeway(api, anonymous, authority, base_url, expiry_offset):
+    app = create_op(api, create_group(api), {
+        "automatic_registration": True,
+        "trust_anchors": [{"entity_id": ANCHOR, "keys": [public_jwk(authority.anchor_key, "anchor-key")]}],
+        "ca_pem": Path("/run/dgp/ca.crt").read_text(),
+    })
+    now = int(time.time())
+    request = jwt(authority.rp_key, "rp-key", {
+        "iss": RP, "aud": base_url + "/oauth2/openid/" + app["name"],
+        "iat": now - 20, "exp": now + expiry_offset, "jti": uuid4().hex,
+        "client_id": RP, "redirect_uri": REDIRECT, "response_type": "code",
+        "scope": "openid", "code_challenge": b64(hashlib.sha256(b"verifier").digest()),
+        "code_challenge_method": "S256",
+    }, "oauth-authz-req+jwt")
+    parameters = {"op": app["name"], "client_id": RP, "request": request}
+    accepted = anonymous.get("/oauth2/authorise", params=parameters)
+    assert accepted.status == 200, accepted.text()
+    time.sleep(3)
+    rejected = anonymous.get("/oauth2/authorise", params=parameters)
+    assert rejected.status == 400, rejected.text()
+    assert "request object was already used" in rejected.text()

@@ -50,14 +50,15 @@ subject.
 Use Valkey as the shared replay authority for request identifiers, client
 assertions, authorization codes, and refresh tokens. Each application container
 uses the same namespace and atomic `SET key 1 NX EX ttl`; values are keyed
-digests and every key expires at the protocol deadline. A duplicate loses the
+digests and every key expires after the protocol acceptance window, including
+clock-skew leeway and fractional-second rounding. A duplicate loses the
 atomic race. Store errors fail closed and make `/status` unavailable. PostgreSQL
 continues to own grants and artifact lifecycle, but has no replay-marker table.
 
-Compose runs Valkey only on the private network, with an AOF-backed volume. This
-keeps normal operations in memory while preserving unexpired replay markers
-across a container restart. A marker can be accepted before the surrounding SQL
-transaction commits; a later SQL failure may therefore require the client to
+Compose runs Valkey only on the private network, with an AOF-backed volume and
+`appendfsync always`. Each acknowledged replay write is synchronously persisted
+so an unclean restart cannot reopen its acceptance window. This adds write
+latency. A marker can be accepted before the surrounding SQL transaction commits; a later SQL failure may therefore require the client to
 start a new protocol ceremony. The reverse outcome is forbidden: DGP never
 issues after a failed replay-store operation.
 

@@ -853,6 +853,25 @@ fn metadata_strings(metadata: &Value, name: &str) -> Option<Vec<String>> {
         .collect()
 }
 
+/// Refuse policies that the plaintext UserInfo endpoint cannot honor.
+fn validate_federation_response_policy(
+    policy: &grindvakt::client::ResponsePolicy,
+) -> Result<(), ApiError> {
+    if policy.userinfo_encrypted_response_alg.is_some()
+        || policy.userinfo_encrypted_response_enc.is_some()
+    {
+        return Err(ApiError::Invalid("UserInfo encryption is not supported"));
+    }
+    Ok(())
+}
+
+/// Revalidate snapshots written by earlier application versions before use.
+fn decode_federation_client(value: Value) -> Result<Client, ApiError> {
+    let client: Client = serde_json::from_value(value).map_err(|_| ApiError::Unavailable)?;
+    validate_federation_response_policy(&client.response_policy)?;
+    Ok(client)
+}
+
 /// Resolve one RP only through pinned anchors, then cache no longer than signed trust permits.
 async fn resolve_federation_client(
     state: &AppState,
@@ -873,8 +892,7 @@ async fn resolve_federation_client(
     )
     .await?
     {
-        return serde_json::from_value(row.try_get("", "client")?)
-            .map_err(|_| ApiError::Unavailable);
+        return decode_federation_client(row.try_get("", "client")?);
     }
 
     let http = crate::outbound::client_with_ca_pem(config.ca_pem.as_deref().map(str::as_bytes))
@@ -948,6 +966,7 @@ async fn resolve_federation_client(
     let response_policy: grindvakt::client::ResponsePolicy =
         serde_json::from_value(metadata.clone())
             .map_err(|_| ApiError::Invalid("invalid relying party response policy"))?;
+    validate_federation_response_policy(&response_policy)?;
     if subject_type == "pairwise" {
         if let Some(sector_uri) = response_policy.sector_identifier_uri.as_deref() {
             if !federation_redirect(sector_uri) {
@@ -1036,7 +1055,7 @@ async fn cached_federation_client<C: ConnectionTrait>(
     )
     .await?
     .ok_or(ApiError::Unauthorized)?;
-    serde_json::from_value(row.try_get("", "client")?).map_err(|_| ApiError::Unavailable)
+    decode_federation_client(row.try_get("", "client")?)
 }
 
 /// Client snapshots are created while holding the same graph lock as registration changes.
