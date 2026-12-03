@@ -139,6 +139,8 @@ existing grants, clears pending flows and consent, and requires fresh
 authorization because legacy grants lack the original RP subject binding.
 Migration 0003 clears cached RP registrations that did not retain signed
 response requirements; the next authorization must resolve their trust again.
+It also cancels incompatible future signing-key rotations left by older crypto
+mode changes. If one already became primary, protocol issuance fails closed.
 
 ``ca_pem`` may extend normal Web PKI trust for a private federation. It is public
 CA material, limited to 64 KiB, and must not contain private keys. Trust-anchor

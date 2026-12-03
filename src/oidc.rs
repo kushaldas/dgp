@@ -486,6 +486,21 @@ fn signing_algorithm(config: &Config) -> &'static str {
     }
 }
 
+/// Refuse a selected signer whose stored representations disagree with policy.
+fn validate_signing_material(
+    config: &Config,
+    public_jwk: &Value,
+    material: &KeyMaterial,
+) -> Result<(), ApiError> {
+    let expected = signing_algorithm(config);
+    if public_jwk.get("alg").and_then(Value::as_str) != Some(expected)
+        || material.jwk.get("alg").and_then(Value::as_str) != Some(expected)
+    {
+        return Err(ApiError::Unavailable);
+    }
+    Ok(())
+}
+
 /// Cancel future rotations that would violate an updated signing configuration.
 async fn cancel_incompatible_scheduled_keys<C: ConnectionTrait>(
     db: &C,
@@ -1196,6 +1211,11 @@ async fn provider_with_client<C: ConnectionTrait>(
         &format!("oauth-key:{id}"),
         &current.try_get::<String>("", "material")?,
     )?;
+    validate_signing_material(
+        &app.config,
+        &current.try_get::<Value>("", "public_jwk")?,
+        &material,
+    )?;
     let signing = grindvakt::signing_key_from_jwk_json(&material.jwk.to_string(), None, None)
         .map_err(|_| ApiError::Unavailable)?;
     let mut previous = Vec::new();
@@ -1320,6 +1340,11 @@ async fn entity_configuration<C: ConnectionTrait>(
     let material: KeyMaterial = state.secrets.open(
         &format!("oauth-key:{id}"),
         &current.try_get::<String>("", "material")?,
+    )?;
+    validate_signing_material(
+        &app.config,
+        &current.try_get::<Value>("", "public_jwk")?,
+        &material,
     )?;
     let signing = grindvakt::signing_key_from_jwk_json(&material.jwk.to_string(), None, None)
         .map_err(|_| ApiError::Unavailable)?;

@@ -477,6 +477,37 @@ def test_crypto_change_cancels_incompatible_scheduled_key(api, anonymous, author
     assert cached["id_token_signed_response_alg"] == "RS256"
 
 
+def test_provider_rejects_activated_incompatible_key(api, anonymous, authority, db):
+    """An activated pre-upgrade rotation cannot violate current crypto policy."""
+    app = create_op(api, create_group(api), {
+        "automatic_registration": True,
+        "trust_anchors": [{"entity_id": ANCHOR, "keys": [public_jwk(authority.anchor_key, "anchor-key")]}],
+        "ca_pem": Path("/run/dgp/ca.crt").read_text(),
+    })
+    scheduled = api.post(f"/api/v1/system/oauth2/{app['name']}/keys", data={
+        "activate_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+    })
+    assert scheduled.status == 200, scheduled.text()
+    stale = next(key for key in scheduled.json()["keys"]
+                 if key["algorithm"] == "ES256" and key["status"] == "scheduled")
+
+    # Reproduce an upgrade from a version that changed policy without cancelling
+    # its existing schedule, then let that stale rotation become primary.
+    db.execute(
+        "UPDATE oauth_client SET config=jsonb_set(config,'{legacy_crypto}','true') WHERE id=%s",
+        (app["uuid"],),
+    )
+    db.execute(
+        "UPDATE oauth_key SET activate_at=clock_timestamp() WHERE id=%s",
+        (stale["id"].removesuffix(":sig"),),
+    )
+    authority.response_policy = {"id_token_signed_response_alg": "RS256"}
+
+    response = anonymous.get("/oauth2/authorise", params={"op": app["name"], "client_id": RP})
+    assert response.status == 503, response.text()
+    assert response.json() == {"error": "temporarily_unavailable"}
+
+
 @pytest.mark.parametrize("algorithm", ["ES256", "RS256", "none", "", None, 256])
 def test_federation_rejects_signed_userinfo(api, anonymous, authority, db, algorithm):
     app = create_op(api, create_group(api), {
@@ -492,7 +523,7 @@ def test_federation_rejects_signed_userinfo(api, anonymous, authority, db, algor
 
 
 def test_signing_policy_migration_discards_lossy_snapshots(db):
-    """Upgrades must force trust resolution before a previously cached RP is used."""
+    """Upgrades discard lossy RP snapshots and incompatible future rotations."""
     with db.transaction(force_rollback=True):
         schema = "policy_upgrade_" + uuid4().hex
         db.execute(psycopg.sql.SQL("CREATE SCHEMA {}").format(psycopg.sql.Identifier(schema)))
@@ -500,8 +531,29 @@ def test_signing_policy_migration_discards_lossy_snapshots(db):
         for migration in ["0001_initial.sql", "0002_federation_consent.sql"]:
             db.execute(Path("/tests/migrations", migration).read_text())
         client_id = uuid4()
-        db.execute("INSERT INTO oauth_client(id,name,config) VALUES (%s,'legacy_rp','{}')", (client_id,))
+        db.execute(
+            "INSERT INTO oauth_client(id,name,config) "
+            "VALUES (%s,'legacy_rp','{\"legacy_crypto\":true}')",
+            (client_id,),
+        )
         db.execute("INSERT INTO oauth_federation_client VALUES (%s,%s,'{}',1,now()+interval '1 hour')", (client_id, RP))
+        future_es256, future_rs256, active_es256 = uuid4(), uuid4(), uuid4()
+        for key_id, algorithm, activation in [
+            (future_es256, "ES256", "now()+interval '1 hour'"),
+            (future_rs256, "RS256", "now()+interval '1 hour'"),
+            (active_es256, "ES256", "now()-interval '1 hour'"),
+        ]:
+            db.execute(
+                f"INSERT INTO oauth_key(id,client_id,material,public_jwk,activate_at) "
+                f"VALUES (%s,%s,'sealed',jsonb_build_object('alg',%s::text),{activation})",
+                (key_id, client_id, algorithm),
+            )
         db.execute(Path("/tests/migrations/0003_federation_signing_policy.sql").read_text())
         assert db.execute("SELECT count(*) FROM oauth_federation_client").fetchone()[0] == 0
         assert db.execute("SELECT count(*) FROM oauth_client WHERE id=%s", (client_id,)).fetchone()[0] == 1
+        remaining = {
+            row[0] for row in db.execute(
+                "SELECT id FROM oauth_key WHERE client_id=%s", (client_id,),
+            ).fetchall()
+        }
+        assert remaining == {future_rs256, active_es256}

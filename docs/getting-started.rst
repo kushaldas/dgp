@@ -16,7 +16,7 @@ Install Docker with Compose. Keep the existing Tunnelbana checkout beside DGP::
 
 The build checks Tunnelbana source fingerprints against
 ``docs/tunnelbana-source.sha256``. The recorded upstream revision is
-``4acc538ada14b289b4c29006dc3d94368baf8987``. DGP uses Tunnelbana's reusable
+``96c2898a4e71599863d7df41f0eb07f4a202f912``. DGP uses Tunnelbana's reusable
 ``ServerBuilder`` and its vendored Pythonize patch. Do not silently substitute
 another checkout when a fingerprint check fails; inspect the upstream changes
 and update the integration deliberately.
